@@ -174,3 +174,17 @@ type Exchange interface {
 	// SetLeverage 设置杠杆（合约）；现货实现可直接返回 nil
 	SetLeverage(ctx context.Context, symbol string, leverage float64) error
 }
+
+// AccountRules 是和账户相关的交易规则（费率、维持保证金率），只有带 API Key 的账户才能读取。
+// 虚拟机器人用它让模拟的手续费和强平与你的真实账户一致。
+type AccountRules struct {
+	MakerFee        float64 // 小数，如 0.0002
+	TakerFee        float64
+	MaintMarginRate float64 // 第一档维持保证金率；0 表示未取到
+	MaxLeverage     float64 // 第一档最大杠杆；0 表示未取到
+}
+
+// AccountRulesProvider 由支持读取账户规则的交易所适配器实现（可选能力）。
+type AccountRulesProvider interface {
+	GetAccountRules(ctx context.Context, symbol string) (*AccountRules, error)
+}

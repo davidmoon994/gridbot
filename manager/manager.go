@@ -78,7 +78,7 @@ func isTransientError(err error) bool {
 // Trader 是单个交易对的运行状态
 type Trader struct {
 	Symbol  string
-	engine  *strategy.Engine
+	engine  strategy.Strategy
 	cancel  context.CancelFunc
 	running bool
 
@@ -97,6 +97,13 @@ type Trader struct {
 	// 每日亏损熔断使用。
 	dailyBaselinePnL  float64
 	dailyBaselineDate string
+
+	// snap 是策略循环线程在每个周期末尾生成的快照缓存。旧引擎内部没有加锁，
+	// HTTP 线程直接调用 engine.Snapshot 会与循环线程同时读写网格层的 map（数据竞争，
+	// 严重时是 Go 的 "concurrent map read and map write" 致命错误），所以对外一律读这份缓存。
+	snapMu   sync.Mutex
+	snap     strategy.Snapshot
+	haveSnap bool
 
 	consecutiveErrors int
 	// consecutiveTransientErrors 单独计数"看起来是临时性"的失败（网络超时、
@@ -219,7 +226,7 @@ func (m *Manager) buildAccountState() risk.AccountStateProvider {
 
 			today := time.Now().Format("2006-01-02")
 			if baselineDate == today {
-				currentRealized := t.engine.Snapshot(ticker.Price).RealizedPnL
+				currentRealized := t.engine.Core(ticker.Price).RealizedPnL
 				dailyPnL = currentRealized - baseline
 			}
 		}
@@ -359,6 +366,10 @@ func (m *Manager) StartGrid(cfg strategy.Config, tickInterval time.Duration) (st
 		tickInterval: tickInterval,
 		peakPnLPct:   map[exchange.PositionSide]float64{},
 	}
+	// 循环线程启动之前先生成一份初始快照，这时还没有并发，可以安全读取。
+	if lv, ok := t.engine.(strategy.LegacyViewer); ok {
+		t.snap, t.haveSnap = lv.Snapshot(0), true
+	}
 	m.traders[cfg.Symbol] = t
 
 	_ = m.st.SaveGridConfig(cfg.Symbol, cfg, true)
@@ -422,6 +433,10 @@ func (m *Manager) runLoop(ctx context.Context, t *Trader) {
 }
 
 func (m *Manager) tick(ctx context.Context, t *Trader) {
+	// 无论从哪条路径退出（含强制平仓后的提前返回），都在循环线程里刷新一次快照缓存，
+	// 保证 HTTP 读到的是最新状态（见 Trader.snap 的说明）。
+	var snapPrice float64
+	defer m.refreshSnap(t, &snapPrice)
 	guardedEx := m.guardedExchange()
 	rawEx := m.RawExchange()
 	if guardedEx == nil || rawEx == nil {
@@ -434,7 +449,7 @@ func (m *Manager) tick(ctx context.Context, t *Trader) {
 	t.mu.Lock()
 	if t.dailyBaselineDate != today {
 		t.dailyBaselineDate = today
-		t.dailyBaselinePnL = t.engine.Snapshot(0).RealizedPnL
+		t.dailyBaselinePnL = t.engine.Core(0).RealizedPnL
 	}
 	t.mu.Unlock()
 
@@ -449,6 +464,9 @@ func (m *Manager) tick(ctx context.Context, t *Trader) {
 	// 恰恰是在交易所不稳定、最需要这道保护兜底的时候，它反而最可能失效。
 	// 现在把它提到最前面、独立执行，跟 OnTick 本轮是否成功彻底脱钩。
 	ticker, tickerErr := rawEx.GetTicker(ctx, t.Symbol)
+	if tickerErr == nil {
+		snapPrice = ticker.Price
+	}
 	if tickerErr == nil {
 		t.mu.RLock()
 		prevPrice := t.lastPrice
@@ -508,9 +526,22 @@ func (m *Manager) tick(ctx context.Context, t *Trader) {
 	}
 
 	if ticker2, err := rawEx.GetTicker(ctx, t.Symbol); err == nil {
-		snap := t.engine.Snapshot(ticker2.Price)
-		_ = m.st.RecordPnLSnapshot(t.Symbol, snap.RealizedPnL, snap.TotalPositionQuote, time.Now())
+		core := t.engine.Core(ticker2.Price)
+		_ = m.st.RecordPnLSnapshot(t.Symbol, core.RealizedPnL, core.TotalPositionQuote, time.Now())
+		snapPrice = ticker2.Price
 	}
+}
+
+// refreshSnap 在循环线程里重新生成旧版快照缓存。
+func (m *Manager) refreshSnap(t *Trader, price *float64) {
+	lv, ok := t.engine.(strategy.LegacyViewer)
+	if !ok {
+		return
+	}
+	snap := lv.Snapshot(*price)
+	t.snapMu.Lock()
+	t.snap, t.haveSnap = snap, true
+	t.snapMu.Unlock()
 }
 
 // checkStopLoss 更新历史最高浮盈百分比（按持仓方向分别记录），并检查是否需要
@@ -622,14 +653,17 @@ func (m *Manager) Snapshot(ctx context.Context, symbol string) (strategy.Snapsho
 	if !ok {
 		return strategy.Snapshot{}, false
 	}
-	rawEx := m.RawExchange()
-	price := 0.0
-	if rawEx != nil {
-		if ticker, err := rawEx.GetTicker(ctx, symbol); err == nil {
-			price = ticker.Price
-		}
+	// 旧版快照结构只有旧策略（ema_atr_grid）提供；新策略走各自的详情接口。
+	if _, ok := t.engine.(strategy.LegacyViewer); !ok {
+		return strategy.Snapshot{}, false
 	}
-	snap := t.engine.Snapshot(price)
+	// 读循环线程生成的快照缓存，不直接访问引擎内部状态（见 Trader.snap 的说明）。
+	t.snapMu.Lock()
+	snap, have := t.snap, t.haveSnap
+	t.snapMu.Unlock()
+	if !have {
+		return strategy.Snapshot{}, false
+	}
 	if snap.StopLossPct <= 0 {
 		// 没有单独配置的网格（含旧配置）：显示风控引擎实际在用的默认止损线
 		snap.StopLossPct = m.rk.DefaultStopLossPct()

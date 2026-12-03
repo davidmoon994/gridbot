@@ -32,6 +32,11 @@ type AppConfig struct {
 	// 自签名证书可以用 `openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem -days 365 -nodes` 生成。
 	TLSCertFile string `json:"tls_cert_file"`
 	TLSKeyFile  string `json:"tls_key_file"`
+
+	// MarketRecordDir 非空时，虚拟机器人用到的币安实时行情（逐笔成交、最优买卖价、标记价格）
+	// 会被录制到该目录下的 <交易对>-<时间>.jsonl.gz 文件，之后可以用 cmd/replay 离线回放，
+	// 用同一套撮合换参数重跑。默认留空 = 不录制。
+	MarketRecordDir string `json:"market_record_dir"`
 }
 
 // Default 返回一份开箱即用的默认配置：模拟盘 + 常见币种初始价

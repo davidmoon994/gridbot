@@ -13,16 +13,24 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"gridbot/auth"
+	"gridbot/bots"
 	"gridbot/config"
 	"gridbot/exchange"
+	"gridbot/exchange/virtual"
 	"gridbot/exfactory"
 	"gridbot/manager"
 	"gridbot/risk"
@@ -56,6 +64,38 @@ func main() {
 	restoreGrids(mgr, st, time.Duration(cfg.TickIntervalSec)*time.Second)
 
 	srv := server.New(mgr, authMgr)
+
+	// 虚拟金库机器人：策略 + 虚拟交易所 + 金库，用币安实时行情（公共接口，不需要 API Key）驱动，
+	// 订单永远不会发到真实交易所。与上面的实盘/测试网网格互不影响。
+	botSvc := bots.New(bots.Deps{
+		Store:     st,
+		DataDir:   filepath.Dir(cfg.DBPath),
+		RecordDir: cfg.MarketRecordDir,
+		Logf:      log.Printf,
+		// 读取真实账户的费率和维持保证金率：只在控制台里配置了带 Key 的币安账户时可用；否则用默认值。
+		AccountRules: func(ctx context.Context, symbol string) (*exchange.AccountRules, error) {
+			p, ok := mgr.RawExchange().(exchange.AccountRulesProvider)
+			if !ok {
+				return nil, fmt.Errorf("当前没有配置带 API Key 的币安账户")
+			}
+			return p.GetAccountRules(ctx, symbol)
+		},
+		Reader: func() (virtual.MarketReader, error) {
+			// 只读行情通道：不带 Key 的币安合约适配器，只会调用公开的行情/规则接口。
+			return exchange.NewBinanceFuturesExchange("", "", false), nil
+		},
+	})
+	srv.AttachBots(botSvc.Handler())
+	botSvc.RestoreEnabled()
+	go func() {
+		ch := make(chan os.Signal, 1)
+		signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+		<-ch
+		log.Printf("收到退出信号，正在保存虚拟机器人状态…")
+		botSvc.Shutdown()
+		st.Close()
+		os.Exit(0)
+	}()
 	if hasAccount, _ := authMgr.HasAccount(); !hasAccount {
 		log.Printf("尚未创建管理账户，首次访问会自动跳转到初始化页面 /setup.html")
 	}

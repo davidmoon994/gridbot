@@ -546,3 +546,43 @@ func roundToPrecision(value float64, precision int) float64 {
 func trimFloat(v float64, precision int) string {
 	return strconv.FormatFloat(v, 'f', precision, 64)
 }
+
+// GetAccountRules 读取账户的手续费率和第一档维持保证金率（需要 API Key，只读接口）。
+// 手续费读取失败返回错误；维持保证金率读取失败不算错误（返回的 MaintMarginRate 为 0）。
+func (b *BinanceFuturesExchange) GetAccountRules(ctx context.Context, symbol string) (*AccountRules, error) {
+	if b.apiKey == "" {
+		return nil, fmt.Errorf("未配置 API Key，无法读取账户费率")
+	}
+	body, err := b.signedRequest(ctx, http.MethodGet, "/fapi/v1/commissionRate", url.Values{"symbol": {symbol}})
+	if err != nil {
+		return nil, fmt.Errorf("读取账户手续费率失败: %w", err)
+	}
+	var cr struct {
+		Maker string `json:"makerCommissionRate"`
+		Taker string `json:"takerCommissionRate"`
+	}
+	if err := json.Unmarshal(body, &cr); err != nil {
+		return nil, fmt.Errorf("解析账户手续费率失败: %w", err)
+	}
+	maker, err1 := strconv.ParseFloat(cr.Maker, 64)
+	taker, err2 := strconv.ParseFloat(cr.Taker, 64)
+	if err1 != nil || err2 != nil {
+		return nil, fmt.Errorf("账户手续费率格式异常: maker=%q taker=%q", cr.Maker, cr.Taker)
+	}
+	rules := &AccountRules{MakerFee: maker, TakerFee: taker}
+	if body, err := b.signedRequest(ctx, http.MethodGet, "/fapi/v1/leverageBracket", url.Values{"symbol": {symbol}}); err == nil {
+		var arr []struct {
+			Brackets []struct {
+				InitialLeverage  float64 `json:"initialLeverage"`
+				MaintMarginRatio float64 `json:"maintMarginRatio"`
+			} `json:"brackets"`
+		}
+		if json.Unmarshal(body, &arr) == nil && len(arr) > 0 && len(arr[0].Brackets) > 0 {
+			rules.MaintMarginRate = arr[0].Brackets[0].MaintMarginRatio
+			rules.MaxLeverage = arr[0].Brackets[0].InitialLeverage
+		}
+	}
+	return rules, nil
+}
+
+var _ AccountRulesProvider = (*BinanceFuturesExchange)(nil)

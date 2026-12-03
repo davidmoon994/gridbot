@@ -88,6 +88,43 @@ func (s *Store) migrate() error {
 		// 查最近一条记录，没有这个索引的话随着 pnl_history 越攒越多（正常运行
 		// 每个tick都会插一条，一年下来单个交易对能有几百万行），查询会越来越慢。
 		`CREATE INDEX IF NOT EXISTS idx_pnl_history_symbol_time ON pnl_history(symbol, created_at)`,
+
+		// ---- 虚拟金库机器人（bots）：每个机器人 = 策略 + 虚拟交易所 + 金库，按机器人 ID 隔离 ----
+		`CREATE TABLE IF NOT EXISTS bots (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			strategy_type TEXT NOT NULL,
+			symbol TEXT NOT NULL,
+			spec_json TEXT NOT NULL,
+			strategy_state TEXT NOT NULL DEFAULT '',
+			vault_state TEXT NOT NULL DEFAULT '',
+			enabled INTEGER NOT NULL DEFAULT 0,
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS bot_events (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			bot_id TEXT NOT NULL,
+			event_type TEXT NOT NULL,
+			message TEXT NOT NULL,
+			created_at DATETIME NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_bot_events_time ON bot_events(bot_id, created_at)`,
+		`CREATE TABLE IF NOT EXISTS bot_equity (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			bot_id TEXT NOT NULL,
+			created_at DATETIME NOT NULL,
+			equity REAL NOT NULL,
+			capacity_equity REAL NOT NULL,
+			unrealized REAL NOT NULL,
+			used_margin REAL NOT NULL,
+			realized_net REAL NOT NULL,
+			fees REAL NOT NULL,
+			funding REAL NOT NULL,
+			banked REAL NOT NULL,
+			trips INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_bot_equity_time ON bot_equity(bot_id, created_at)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {

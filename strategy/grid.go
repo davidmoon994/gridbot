@@ -1295,3 +1295,17 @@ func (e *Engine) Config() Config { return e.cfg }
 // UpdateConfig 允许在运行中调整部分参数（不会立即触发重新铺网，
 // 下一次 OnTick 判断 recenter 时才会用新参数生效）
 func (e *Engine) UpdateConfig(cfg Config) { e.cfg = cfg }
+
+// Type 实现 Strategy 接口：旧策略的类型标识。
+func (e *Engine) Type() string { return TypeEMAATRGrid }
+
+// Core 实现 Strategy 接口：返回 manager 通用逻辑需要的数值。
+// 直接复用 Snapshot 的计算，保证和重构前的取值完全一致。
+func (e *Engine) Core(currentPrice float64) Core {
+	s := e.Snapshot(currentPrice)
+	return Core{
+		RealizedPnL:        s.RealizedPnL,
+		UnrealizedPnL:      s.UnrealizedPnL,
+		TotalPositionQuote: s.TotalPositionQuote,
+	}
+}

@@ -44,6 +44,13 @@ func New(mgr *manager.Manager, authMgr *auth.Manager) *Server {
 // Handler 返回可直接用于 http.ListenAndServe 的 handler，外层套一层认证网关
 func (s *Server) Handler() http.Handler { return s.authGate(s.mux) }
 
+// AttachBots 挂载虚拟机器人接口（/api/bots 系列）。它和其他接口一样受 authGate 保护。
+// 必须在开始提供服务（Handler 被使用）之前调用。
+func (s *Server) AttachBots(h http.Handler) {
+	s.mux.Handle("/api/bots", h)
+	s.mux.Handle("/api/bots/", h)
+}
+
 // isPublicPath 判断某个请求路径是否无需登录即可访问：
 // 登录页/初始化页本身，以及登录/初始化/登录状态查询这几个认证相关的API。
 func isPublicPath(path string) bool {
