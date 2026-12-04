@@ -94,17 +94,51 @@ ssh -fN -L 3000:127.0.0.1:3000 你的VPS用户名@你的VPS的IP
 
 ## 6. 以后更新代码怎么重新部署
 
+推荐用升级脚本，它会：拉取代码 → `go vet` + `go test` → 编译到临时文件 → 备份数据库 → 优雅停止服务 →
+替换二进制（保留上一版 `gridbot.prev`）→ 启动 → 健康检查，失败自动回滚。测试不通过时直接中止，不影响正在运行的服务。
+
+```bash
+sudo bash /opt/gridbot/src/deploy/update.sh            # 升级到 main 最新提交
+sudo bash /opt/gridbot/src/deploy/update.sh v1.2.0     # 升级到某个标签/分支
+```
+
+要点：
+
+- 服务器上**不要**跑 `go mod tidy`：它可能改动已提交的 `go.mod`/`go.sum`，导致之后 `git pull` 冲突。
+  依赖变更请在本机 `go mod tidy` 后提交（升级脚本只做 `go build`）。
+- 停止服务时程序会先保存虚拟机器人的状态再退出，下次启动自动恢复所有「启用」的机器人。
+- 数据库只新增表、向后兼容：回滚到旧版二进制后，旧版可以直接读取升级后的数据库。
+- 备份在 `/opt/gridbot/backup/`（保留最近 10 份）。里面有 API Key 明文，不要放进 git 目录。
+
+手动方式（不用脚本时）：
+
 ```bash
 cd /opt/gridbot/src
 sudo -u gridbot git pull
 sudo -u gridbot bash -c '
   export PATH=$PATH:/usr/local/go/bin
   export GOPROXY=https://goproxy.cn,direct
-  go mod tidy
-  go build -o /opt/gridbot/gridbot .
+  go build -o /opt/gridbot/gridbot.new .
 '
-sudo systemctl restart gridbot
+sudo systemctl stop gridbot
+sudo -u gridbot mv /opt/gridbot/gridbot.new /opt/gridbot/gridbot
+sudo systemctl start gridbot
 ```
+
+### 升级到带「虚拟机器人」的版本后，先在 VPS 上验证行情源
+
+币安对部分地区的 IP 会拒绝合约行情（常见为 HTTP 451），所以**必须在 VPS 上**验证，不能只在自己电脑上验证：
+
+```bash
+sudo -u gridbot /opt/gridbot/feedcheck -symbols ETHUSDC,SOLUSDT -seconds 15
+```
+
+看到「行情源工作正常」才继续；否则需要换一个能访问币安合约行情的 VPS 地区。
+然后通过 SSH 隧道访问 `http://127.0.0.1:3000/bots.html`，建一个小金库的机器人试跑。
+
+可选：录制行情用于离线回放，在 `config.json` 里加 `"market_record_dir": "/opt/gridbot/rec"`
+（该目录需要在 systemd 的 `ReadWritePaths` 范围内，`/opt/gridbot` 已经包含）。
+回放：`sudo -u gridbot /opt/gridbot/replay -file /opt/gridbot/rec/xxx.jsonl.gz -spec a.json,b.json -fetch-info`。
 
 ## 7. 数据库和日志在哪
 
