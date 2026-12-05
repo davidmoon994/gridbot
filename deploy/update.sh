@@ -5,16 +5,20 @@
 #       → 替换二进制（保留上一版）→ 启动 → 健康检查 → 失败则自动回滚到上一版。
 #
 # 用法：
-#   sudo bash /opt/gridbot/src/deploy/update.sh            # 升级到 main 的最新提交
-#   sudo bash /opt/gridbot/src/deploy/update.sh v1.2.0     # 升级到某个标签（或分支名）
+#   sudo bash <源码目录>/deploy/update.sh            # 升级到 main 的最新提交
+#   sudo bash <源码目录>/deploy/update.sh v1.2.0     # 升级到某个标签（或分支名）
+#   （源码目录：按部署指南是 /opt/gridbot/src；如果直接 clone 在 /opt/gridbot 则是 /opt/gridbot）
 #   SKIP_TESTS=1 sudo -E bash .../update.sh                # 跳过测试（不推荐）
 #
-# 可用环境变量覆盖：APP_DIR（默认 /opt/gridbot）、SVC（默认 gridbot）、RUN_USER（默认 gridbot）、
-#                   GO_BIN（默认 /usr/local/go/bin）、GOPROXY（默认 https://goproxy.cn,direct）
+# 可用环境变量覆盖：APP_DIR（默认 /opt/gridbot）、SRC_DIR（默认自动探测：有 $APP_DIR/src/.git 用它，否则用 $APP_DIR）、
+#                   SVC（默认 gridbot）、RUN_USER（默认 gridbot）、GO_BIN（默认 /usr/local/go/bin）、
+#                   GOPROXY（默认 https://goproxy.cn,direct）、HEALTH_WAIT_SEC（健康检查最长等待秒数，默认 90）
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/gridbot}"
-SRC_DIR="$APP_DIR/src"
+if [ -z "${SRC_DIR:-}" ]; then
+  if [ -d "$APP_DIR/src/.git" ]; then SRC_DIR="$APP_DIR/src"; else SRC_DIR="$APP_DIR"; fi
+fi
 SVC="${SVC:-gridbot}"
 RUN_USER="${RUN_USER:-gridbot}"
 GO_BIN="${GO_BIN:-/usr/local/go/bin}"
@@ -68,8 +72,16 @@ systemctl start "$SVC"
 
 LISTEN="$(grep -o '"listen_addr"[^,}]*' "$CONFIG" 2>/dev/null | sed 's/.*: *"\(.*\)"/\1/' || true)"
 LISTEN="${LISTEN:-127.0.0.1:3000}"
+# 配置里可能写成 ":8899" 或 "0.0.0.0:8899"，curl 需要具体主机名
+case "$LISTEN" in
+  :*) LISTEN="127.0.0.1$LISTEN" ;;
+  0.0.0.0:*) LISTEN="127.0.0.1:${LISTEN#0.0.0.0:}" ;;
+esac
+# 启动时要先恢复网格、连接交易所，之后才开始监听端口，慢盘/慢网络下可能超过 20 秒，所以默认等 90 秒
+HEALTH_WAIT_SEC="${HEALTH_WAIT_SEC:-90}"
 ok=""
-for _ in $(seq 1 20); do
+code=""
+for _ in $(seq 1 "$HEALTH_WAIT_SEC"); do
   sleep 1
   if systemctl is-active --quiet "$SVC"; then
     code="$(curl -s -o /dev/null -w '%{http_code}' "http://$LISTEN/" || true)"
@@ -78,7 +90,7 @@ for _ in $(seq 1 20); do
 done
 
 if [ -z "$ok" ]; then
-  printf '\n\033[1;31m健康检查失败，回滚到上一版 %s\033[0m\n' "$OLD_COMMIT" >&2
+  printf '\n\033[1;31m健康检查失败（等待 %s 秒，检查地址 http://%s/，最后返回码 %s），回滚到上一版 %s\033[0m\n' "$HEALTH_WAIT_SEC" "$LISTEN" "${code:-无}" "$OLD_COMMIT" >&2
   journalctl -u "$SVC" -n 30 --no-pager || true
   systemctl stop "$SVC" || true
   if [ -f "$APP_DIR/gridbot.prev" ]; then
