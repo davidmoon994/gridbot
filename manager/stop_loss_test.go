@@ -91,6 +91,21 @@ func TestPerGridStopLossForceClosesAndRecordsRealizedLoss(t *testing.T) {
 	if !closed {
 		t.Fatalf("止损线 5%%、浮亏 7.5%% 应已强平，但仍有持仓。事件:\n%s", eventsText(t, mgr))
 	}
+	// 持仓在 PlaceOrder 内同步消失，之后 manager 还要写库、记账；而 Snapshot()
+	// 读的是读循环在 tick 结束时才刷新的缓存。等“已计入”事件和快照缓存都更新后
+	// 再断言，否则在写盘慢的机器上会读到旧值（已实现盈亏仍为 0）。
+	settled := false
+	for d := time.Now().Add(5 * time.Second); time.Now().Before(d); time.Sleep(20 * time.Millisecond) {
+		cur, _ := mgr.Snapshot(context.Background(), "TESTUSDT")
+		if strings.Contains(eventsText(t, mgr), "强平盈亏已计入已实现盈亏") && cur.RealizedPnL != 0 {
+			settled = true
+			break
+		}
+	}
+	if !settled {
+		cur, _ := mgr.Snapshot(context.Background(), "TESTUSDT")
+		t.Fatalf("强平后 5 秒内记账事件/快照未同步（已实现盈亏=%.4f），事件:\n%s", cur.RealizedPnL, eventsText(t, mgr))
+	}
 	text := eventsText(t, mgr)
 	if !strings.Contains(text, "绝对止损线 5.0%") {
 		t.Errorf("强平原因应写明这个网格自己的止损线 5.0%%，事件:\n%s", text)
