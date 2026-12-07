@@ -28,7 +28,7 @@ type stat struct {
 func main() {
 	symbols := flag.String("symbols", "ETHUSDC,SOLUSDT", "要订阅的交易对，逗号分隔")
 	seconds := flag.Int("seconds", 15, "运行多少秒")
-	base := flag.String("url", "", "WebSocket 基础地址（默认 wss://fstream.binance.com）")
+	base := flag.String("url", "", "WebSocket 基础地址（默认 wss://fstream.binance.com；程序会自动拼上 /public 和 /market）")
 	flag.Parse()
 
 	hub := marketdata.NewHub()
@@ -81,6 +81,22 @@ func main() {
 			ok = false
 			continue
 		}
+		// 三路数据缺一不可：模拟盘靠成交流撮合挂单，靠标记价流结算资金费。
+		// 币安 2026-04-23 起旧入口只推 /public（买卖价），成交和标记价会悄悄消失，所以必须分开检查。
+		var missing []string
+		if s.trades == 0 {
+			missing = append(missing, "成交流(aggTrade)")
+		}
+		if s.books == 0 {
+			missing = append(missing, "买卖价流(bookTicker)")
+		}
+		if s.marks == 0 {
+			missing = append(missing, "标记价流(markPrice)")
+		}
+		if len(missing) > 0 {
+			fmt.Printf("  %-10s 缺少：%s\n", sym, strings.Join(missing, "、"))
+			ok = false
+		}
 		fmt.Printf("  %-10s 成交 %d 笔  买卖价 %d 次  标记价 %d 次 | 最新价 %.4f 买一 %.4f 卖一 %.4f 标记价 %.4f 资金费率 %.6f%% 下次结算 %s\n",
 			sym, s.trades, s.books, s.marks, s.last, s.bid, s.ask, s.mark, s.rate*100, s.next.UTC().Format("01-02 15:04"))
 	}
@@ -90,7 +106,7 @@ func main() {
 	if ok {
 		fmt.Println("行情源工作正常。")
 	} else {
-		fmt.Println("行情源有问题：请检查网络、代理或交易对名称。")
+		fmt.Println("行情源有问题：请检查网络、代理、交易对名称；若只缺成交流或标记价流，多半是用了币安已下线的旧版 WebSocket 地址。")
 		os.Exit(1)
 	}
 }
