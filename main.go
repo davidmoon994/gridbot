@@ -84,6 +84,8 @@ func main() {
 			// 只读行情通道：不带 Key 的币安合约适配器，只会调用公开的行情/规则接口。
 			return exchange.NewBinanceFuturesExchange("", "", false), nil
 		},
+		// 真实账号的机器人：账号（币安/OKX 实盘 API）保存在 trading_accounts 表里，现场构造适配器。
+		BuildAccount: exfactory.BuildAccount,
 	})
 	srv.AttachBots(botSvc.Handler())
 	botSvc.RestoreEnabled()

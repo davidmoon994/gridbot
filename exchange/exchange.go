@@ -188,3 +188,16 @@ type AccountRules struct {
 type AccountRulesProvider interface {
 	GetAccountRules(ctx context.Context, symbol string) (*AccountRules, error)
 }
+
+// HedgeModeChecker 由能查询账户“持仓模式”的交易所适配器实现（可选能力）。
+// 新策略要同时持有多头和空头，必须是双向持仓（Hedge Mode）。
+type HedgeModeChecker interface {
+	// IsHedgeMode 返回账户当前是否为双向持仓模式（查询交易所，不是读本地配置）。
+	IsHedgeMode(ctx context.Context) (bool, error)
+}
+
+// FundingRateProvider 由能读取当前资金费率的交易所适配器实现（可选能力）。
+type FundingRateProvider interface {
+	// GetFundingRate 返回当前资金费率（正数 = 多头付给空头）。
+	GetFundingRate(ctx context.Context, symbol string) (float64, error)
+}

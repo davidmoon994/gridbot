@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,8 @@ type Deps struct {
 	// AccountRules 读取真实账户的手续费率和维持保证金率（可选，需要在控制台配置了带 Key 的币安账户）。
 	// 创建机器人时，没有明确填写的费率会用它补上。
 	AccountRules func(ctx context.Context, symbol string) (*exchange.AccountRules, error)
+	// BuildAccount 根据已绑定的真实账号（币安/OKX 实盘 API）构造交易所适配器，真实账号的机器人用它下单。
+	BuildAccount func(a store.TradingAccount) (exchange.Exchange, error)
 	// RecordDir 非空时录制行情（每个交易对一个 .jsonl.gz 文件），默认关闭。
 	RecordDir string
 	// Tick >0 时覆盖每个机器人自己的 tick_interval_sec（仅用于测试）。
@@ -69,7 +72,9 @@ type logEntry struct {
 type runtime struct {
 	id   string
 	spec Spec
-	vex  *virtual.Virtual
+	vex  *virtual.Virtual // 虚拟金库（真实账号的机器人为 nil）
+	v    venue            // 机器人实际交易的场所：虚拟金库或真实账号
+	live *liveVenue       // 真实账号的场所（虚拟机器人为 nil）
 
 	eng      *rotating.Engine // 新策略
 	mgr      *manager.Manager // 旧策略（每个机器人一个 Manager，数据库也是各自独立的文件）
@@ -147,6 +152,9 @@ func (s *Service) Create(spec Spec) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if spec, err = spec.Freeze(); err != nil { // 创建时冻结参数，之后改默认值不影响这个机器人
+		return "", err
+	}
 	id := fmt.Sprintf("bot-%d", s.now().UnixMilli())
 	for { // 同一毫秒创建多个时避免冲突
 		if r, _ := s.d.Store.GetBot(id); r == nil {
@@ -158,7 +166,11 @@ func (s *Service) Create(spec Spec) (string, error) {
 	if err := s.d.Store.SaveBot(store.BotRecord{ID: id, Name: spec.Name, StrategyType: spec.StrategyType, Symbol: spec.Symbol, SpecJSON: string(b), CreatedAt: s.now()}); err != nil {
 		return "", err
 	}
-	_ = s.d.Store.LogBotEvent(id, "created", fmt.Sprintf("创建机器人：%s，策略 %s，金库 %.2f %s", spec.Name, spec.StrategyType, spec.Vault.Principal, spec.QuoteAsset), s.now())
+	created := fmt.Sprintf("创建机器人：%s，策略 %s，金库 %.2f %s", spec.Name, spec.StrategyType, spec.Vault.Principal, spec.QuoteAsset)
+	if spec.IsReal() {
+		created = fmt.Sprintf("创建机器人：%s，策略 %s，运行账号「%s」，分配资金 %.2f %s", spec.Name, spec.StrategyType, s.accountName(spec.AccountID), spec.Vault.Principal, spec.QuoteAsset)
+	}
+	_ = s.d.Store.LogBotEvent(id, "created", created, s.now())
 	if note != "" {
 		_ = s.d.Store.LogBotEvent(id, "info", note, s.now())
 	}
@@ -167,12 +179,13 @@ func (s *Service) Create(spec Spec) (string, error) {
 
 // fillFromAccount 用真实账户的费率和维持保证金率补全没有明确填写的模拟参数。返回一条说明（可为空）。
 func (s *Service) fillFromAccount(spec *Spec) string {
-	if s.d.AccountRules == nil || (spec.Sim.MakerFee != nil && spec.Sim.TakerFee != nil && spec.Sim.MaintMarginRate > 0) {
+	if (spec.IsReal() && s.d.BuildAccount == nil) || (!spec.IsReal() && s.d.AccountRules == nil) ||
+		(spec.Sim.MakerFee != nil && spec.Sim.TakerFee != nil && spec.Sim.MaintMarginRate > 0) {
 		return ""
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	r, err := s.d.AccountRules(ctx, strings.ToUpper(strings.TrimSpace(spec.Symbol)))
+	r, err := s.rulesFor(ctx, spec.AccountID, strings.ToUpper(strings.TrimSpace(spec.Symbol)))
 	if err != nil {
 		return "未能读取账户费率，使用默认值：" + err.Error()
 	}
@@ -198,7 +211,23 @@ func (s *Service) fillFromAccount(spec *Spec) string {
 }
 
 // Delete 停止并删除机器人及其全部数据。
-func (s *Service) Delete(id string) error {
+func (s *Service) Delete(id string) error { return s.delete(id, false) }
+
+// DeleteForce 同 Delete，但即使真实账号上还有这个机器人的持仓/止盈单也照删（之后这些仓位需要手动处理）。
+func (s *Service) DeleteForce(id string) error { return s.delete(id, true) }
+
+func (s *Service) delete(id string, force bool) error {
+	if rec, _ := s.d.Store.GetBot(id); rec != nil {
+		if spec, err := s.loadSpec(rec); err == nil && spec.IsReal() && !force {
+			if lv, err := s.offlineLive(rec, spec); err == nil && lv.eng != nil {
+				// 入场单在停止时会被撤掉，不用保护；要保护的是已经成交的持仓和它们的止盈单。
+				if v := lv.eng.View(0); len(v.Lots) > 0 {
+					return fmt.Errorf("该机器人在交易所还有 %d 笔持仓（及对应的止盈单），直接删除会丢掉对它们的管理。"+
+						"请先在币安手动平仓并撤掉止盈单，确认无误后再用“强制删除”", len(v.Lots))
+				}
+			}
+		}
+	}
 	if err := s.stop(id, false); err != nil {
 		return err
 	}
@@ -245,6 +274,9 @@ func (s *Service) Start(id string) error {
 	if err != nil {
 		return err
 	}
+	if spec.IsReal() {
+		return s.startReal(id, rec, spec)
+	}
 	reader, err := s.getReader()
 	if err != nil {
 		return fmt.Errorf("无法获取行情通道: %w", err)
@@ -252,6 +284,7 @@ func (s *Service) Start(id string) error {
 
 	rt := &runtime{id: id, spec: spec, alerts: map[string]bool{}, done: make(chan struct{})}
 	rt.vex = virtual.New(spec.VirtualConfig(), reader, virtual.Hooks{Log: func(kind, msg string) { rt.enqueueLog(kind, msg, s.now()) }})
+	rt.v = rt.vex
 	if rec.VaultState != "" {
 		var snap virtual.Snapshot
 		if err := json.Unmarshal([]byte(rec.VaultState), &snap); err != nil {
@@ -356,8 +389,11 @@ func (s *Service) stop(id string, markDisabled bool) error {
 	}
 	rt.cancel()
 	<-rt.done
-	rt.unsub()
-	s.releaseFeed(rt.spec.Symbol)
+	if rt.unsub != nil { // 真实账号的机器人不订阅行情
+		rt.unsub()
+		s.releaseFeed(rt.spec.Symbol)
+	}
+	s.stopReal(rt) // 真实账号：只撤入场单，持仓和止盈单保留
 	if rt.mgr != nil {
 		rt.mgr.StopGrid(rt.spec.Symbol)
 	}
@@ -482,8 +518,35 @@ func (s *Service) loop(ctx context.Context, rt *runtime, interval time.Duration)
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.step(ctx, rt)
+			s.safeStep(ctx, rt)
 		}
+	}
+}
+
+// safeStep 执行一个周期，并把任何 panic 限制在当前机器人内：
+// 否则一个机器人的策略代码出错会让整个进程退出，所有机器人（包括真实账号的）一起停。
+func (s *Service) safeStep(ctx context.Context, rt *runtime) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.failBot(rt, r, debug.Stack())
+		}
+	}()
+	s.step(ctx, rt)
+}
+
+// failBot 处理机器人的内部错误：停止这一个机器人（真实账号会撤掉入场单、保留持仓和止盈单），
+// 并标记为未启用，避免重启后又反复崩溃。其它机器人完全不受影响。
+func (s *Service) failBot(rt *runtime, reason any, stack []byte) {
+	already := rt.halted
+	rt.halted = true
+	msg := fmt.Sprintf("机器人内部错误（panic），已自动停止，不影响其它机器人: %v", reason)
+	rt.mu.Lock()
+	rt.lastErr = msg
+	rt.mu.Unlock()
+	s.d.Logf("[故障隔离] 机器人 %s 发生内部错误并已停止，其它机器人不受影响: %v\n%s", rt.id, reason, stack)
+	rt.enqueueLog("error", msg, s.now())
+	if !already {
+		go func() { _ = s.Stop(rt.id) }() // 另起协程：stop 要等当前循环退出，不能在循环里同步调用
 	}
 }
 
@@ -495,14 +558,14 @@ func (s *Service) Step(id string) error {
 	if !ok {
 		return fmt.Errorf("机器人 %s 未在运行", id)
 	}
-	s.step(context.Background(), rt)
+	s.safeStep(context.Background(), rt)
 	return nil
 }
 
 func (s *Service) step(ctx context.Context, rt *runtime) {
 	changed := false
 	if rt.eng != nil && !rt.halted {
-		evs, err := rt.eng.OnTick(ctx, rt.vex)
+		evs, err := rt.eng.OnTick(ctx, rt.v)
 		rt.mu.Lock()
 		if err != nil {
 			if rt.lastErr != err.Error() {
@@ -517,22 +580,22 @@ func (s *Service) step(ctx context.Context, rt *runtime) {
 			rt.enqueueLog(e.Type, e.Message, e.Time)
 			changed = true
 		}
-		rt.eng.AddFunding(rt.vex.DrainFunding())
-		rt.vex.SetBanked(rt.eng.Banked())
+		rt.eng.AddFunding(rt.v.DrainFunding())
+		rt.v.SetBanked(rt.eng.Banked())
 	}
-	if rt.vex.Liquidated() && !rt.halted {
+	if rt.v.Liquidated() && !rt.halted {
 		rt.halted = true
 		rt.enqueueLog("liquidation", "金库已被强平，策略停止运行（需要在控制台调整本金或重建机器人）", s.now())
 		changed = true
 	}
-	acc := rt.vex.Account()
+	acc := rt.v.Account()
 	s.checkAlerts(rt, acc)
 	s.checkFloor(ctx, rt, acc)
 
 	now := s.now()
 	if now.Sub(rt.lastSample) >= s.d.SampleEvery {
 		rt.lastSample = now
-		st := rt.vex.Stats()
+		st := rt.v.Stats()
 		_ = s.d.Store.RecordBotEquity(rt.id, store.EquityPoint{
 			Time: now, Equity: acc.Equity, CapacityEquity: acc.CapacityEquity, Unrealized: acc.Unrealized, UsedMargin: acc.UsedMargin,
 			RealizedNet: acc.Wallet - acc.Principal, Fees: acc.Fees, Funding: acc.Funding, Banked: acc.Banked, Trips: st.ClosingFills,
@@ -553,10 +616,13 @@ func (s *Service) persist(rt *runtime) {
 			strat = string(b)
 		}
 	}
-	vb, err := json.Marshal(rt.vex.Snapshot())
-	if err != nil {
-		s.d.Logf("序列化金库状态失败: %v", err)
-		return
+	var vb []byte
+	if rt.vex != nil { // 真实账号没有金库状态，只保存策略台账
+		var err error
+		if vb, err = json.Marshal(rt.vex.Snapshot()); err != nil {
+			s.d.Logf("序列化金库状态失败: %v", err)
+			return
+		}
 	}
 	if err := s.d.Store.SaveBotState(rt.id, strat, string(vb)); err != nil {
 		s.d.Logf("保存机器人状态失败 %s: %v", rt.id, err)
@@ -622,7 +688,7 @@ func (s *Service) checkFloor(ctx context.Context, rt *runtime, acc virtual.Accou
 	if dd < floor {
 		return
 	}
-	evs := rt.eng.Freeze(ctx, rt.vex, fmt.Sprintf("账户保底：权益回撤 %.1f%% 达到设定的 %.0f%%（净值 %.2f，峰值 %.2f）", dd, floor, acc.Equity, peak))
+	evs := rt.eng.Freeze(ctx, rt.v, fmt.Sprintf("账户保底：权益回撤 %.1f%% 达到设定的 %.0f%%（净值 %.2f，峰值 %.2f）", dd, floor, acc.Equity, peak))
 	for _, e := range evs {
 		rt.enqueueLog(e.Type, e.Message, e.Time)
 		rt.enqueueLog("alert", e.Message, e.Time)
@@ -643,7 +709,7 @@ func (s *Service) Resume(id string) error {
 	if !rt.eng.ClearStop() {
 		return errors.New("机器人当前没有处于停机/冻结状态")
 	}
-	acc := rt.vex.Account()
+	acc := rt.v.Account()
 	rt.mu.Lock()
 	rt.peakMin, rt.peak = acc.Equity, acc.Equity // 回撤基准重置为当前净值
 	rt.alerts = map[string]bool{}
@@ -661,6 +727,9 @@ func (s *Service) AdjustVault(id string, delta float64) error {
 	s.mu.Lock()
 	rt, running := s.rts[id]
 	s.mu.Unlock()
+	if running && rt.vex == nil {
+		return errors.New("真实账号的机器人没有金库，不支持调整本金；分配资金需要停止后删除重建")
+	}
 	if running {
 		if err := rt.vex.Adjust(delta); err != nil {
 			return err
@@ -680,6 +749,9 @@ func (s *Service) AdjustVault(id string, delta float64) error {
 	spec, err := s.loadSpec(rec)
 	if err != nil {
 		return err
+	}
+	if spec.IsReal() {
+		return errors.New("真实账号的机器人没有金库，不支持调整本金；分配资金需要删除重建")
 	}
 	v := virtual.New(spec.VirtualConfig(), nil, virtual.Hooks{})
 	if rec.VaultState != "" {

@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -427,9 +428,22 @@ func (m *Manager) runLoop(ctx context.Context, t *Trader) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			m.tick(ctx, t)
+			m.safeTick(ctx, t)
 		}
 	}
+}
+
+// safeTick 执行一个周期。策略代码 panic 时只停止这一个网格，其它网格和机器人不受影响——
+// 否则一个未捕获的 panic 会让整个进程退出，所有机器人一起停。
+func (m *Manager) safeTick(ctx context.Context, t *Trader) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[故障隔离] %s 内部错误（panic），已停止该网格，其它网格不受影响: %v\n%s", t.Symbol, r, debug.Stack())
+			_ = m.st.LogEvent(t.Symbol, "auto_paused", fmt.Sprintf("策略内部错误（panic），已自动停止该网格，不影响其它网格: %v", r), time.Now())
+			go m.StopGrid(t.Symbol) // 另起协程，避免 panic 时持有的锁阻塞当前循环
+		}
+	}()
+	m.tick(ctx, t)
 }
 
 func (m *Manager) tick(ctx context.Context, t *Trader) {

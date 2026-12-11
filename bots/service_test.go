@@ -63,10 +63,24 @@ func (f *feedLog) start(ctx context.Context, symbol string, hub *marketdata.Hub)
 	f.mu.Unlock()
 }
 
+// get 读取行情源的启停计数。行情源是在后台协程里启停的，Start/Stop 返回时它可能还没落地，
+// 所以读到“连续两次相同”才返回，避免测试依赖协程调度的快慢（慢机器上会随机失败）。
 func (f *feedLog) get(m map[string]int, k string) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return m[k]
+	read := func() int {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return m[k]
+	}
+	prev := read()
+	for i := 0; i < 100; i++ {
+		time.Sleep(20 * time.Millisecond)
+		cur := read()
+		if cur == prev {
+			return cur
+		}
+		prev = cur
+	}
+	return prev
 }
 
 type rig struct {
@@ -76,6 +90,8 @@ type rig struct {
 	feeds *feedLog
 	clock time.Time // 虚拟时钟：同时用作行情事件时间和 Service 的 Now
 	dir   string
+	// fakes 是测试里“真实账号”的替身，按 API Key 索引：BuildAccount 用账号的 Key 找到对应的替身。见 live_test.go。
+	fakes map[string]*fakeReal
 }
 
 func newRig(t *testing.T) *rig {
@@ -94,8 +110,14 @@ func newRig(t *testing.T) *rig {
 func (r *rig) newService() *Service {
 	return New(Deps{
 		Store: r.st, Hub: marketdata.NewHub(), DataDir: r.dir, Tick: -1,
-		Reader:      func() (virtual.MarketReader, error) { return stubReader{}, nil },
-		StartFeed:   r.feeds.start,
+		Reader:    func() (virtual.MarketReader, error) { return stubReader{}, nil },
+		StartFeed: r.feeds.start,
+		BuildAccount: func(a store.TradingAccount) (exchange.Exchange, error) {
+			if f, ok := r.fakes[a.APIKey]; ok {
+				return f, nil
+			}
+			return nil, errors.New("API Key 无效")
+		},
 		SampleEvery: 30 * time.Second, PersistEvery: time.Second,
 		Now: func() time.Time { return r.clock },
 	})

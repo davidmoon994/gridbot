@@ -45,9 +45,11 @@ func (e *Engine) anchorFor(dir Direction, p float64) int {
 	return e.idxStrictAbove(p) - 1
 }
 
-// clientID 生成确定性的客户端订单号：rg{E|T}{L|S}{格位}_{序号}，负格位用 n 前缀。
-// 长度远小于交易所 36 字符上限。
-func clientID(kind byte, dir Direction, slot int, seq int) string {
+// clientID 生成确定性的客户端订单号：{前缀}{E|T}{L|S}{格位}x{序号}，负格位用 n 前缀。
+// 默认前缀 rg；长度远小于交易所 36 字符上限。
+// 整个订单号只含字母数字：OKX 会把其它字符（包括 _ 和 -）直接删掉，如果用 _ 分隔格位和序号，
+// 删掉之后 “格位5序号17” 和 “格位51序号7” 会变成同一个订单号，被交易所当成重复订单拒绝。
+func clientID(prefix string, kind byte, dir Direction, slot int, seq int) string {
 	d := "L"
 	if dir == DirShort {
 		d = "S"
@@ -56,5 +58,5 @@ func clientID(kind byte, dir Direction, slot int, seq int) string {
 	if slot < 0 {
 		s = "n" + strconv.Itoa(-slot)
 	}
-	return fmt.Sprintf("rg%c%s%s_%d", kind, d, s, seq)
+	return fmt.Sprintf("%s%c%s%sx%d", prefix, kind, d, s, seq)
 }

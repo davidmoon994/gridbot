@@ -49,11 +49,12 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, "缺少 symbol")
 			return
 		}
-		if s.d.AccountRules == nil {
+		accountID := r.URL.Query().Get("account_id") // 空 = 控制台当前生效账号；否则读这个已绑定账号的费率
+		if accountID == "" && s.d.AccountRules == nil {
 			writeJSON(w, http.StatusOK, map[string]any{"available": false, "error": "未配置可读取账户规则的币安账户"})
 			return
 		}
-		rules, err := s.d.AccountRules(r.Context(), sym)
+		rules, err := s.rulesFor(r.Context(), accountID, sym)
 		if err != nil {
 			writeJSON(w, http.StatusOK, map[string]any{"available": false, "error": err.Error()})
 			return
@@ -61,6 +62,8 @@ func (s *Service) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"available": true, "maker_fee": rules.MakerFee, "taker_fee": rules.TakerFee,
 			"maint_margin_rate": rules.MaintMarginRate, "max_leverage": rules.MaxLeverage})
 	})
+
+	s.registerAccountRoutes(mux) // 账号管理：绑定 / 列表 / 解绑
 
 	mux.HandleFunc("GET /api/bots/compare", func(w http.ResponseWriter, r *http.Request) {
 		var ids []string
@@ -148,8 +151,12 @@ func (s *Service) Handler() http.Handler {
 	})
 
 	mux.HandleFunc("DELETE /api/bots/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if err := s.Delete(r.PathValue("id")); err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
+		del := s.Delete
+		if r.URL.Query().Get("force") == "1" {
+			del = s.DeleteForce
+		}
+		if err := del(r.PathValue("id")); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})

@@ -71,6 +71,16 @@ func (s *Store) migrate() error {
 			updated_at DATETIME NOT NULL,
 			PRIMARY KEY (exchange_type, testnet)
 		)`,
+		`CREATE TABLE IF NOT EXISTS trading_accounts (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			exchange_type TEXT NOT NULL,
+			api_key TEXT NOT NULL,
+			api_secret TEXT NOT NULL,
+			passphrase TEXT NOT NULL DEFAULT '',
+			hedge_mode INTEGER NOT NULL DEFAULT 1,
+			created_at DATETIME NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS active_exchange (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
 			exchange_type TEXT NOT NULL,

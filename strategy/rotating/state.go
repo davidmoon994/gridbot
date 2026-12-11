@@ -48,6 +48,7 @@ type State struct {
 	Reanchors   int     `json:"reanchors"`    // 偏离重锚次数
 	RealizedNet float64 `json:"realized_net"` // 累计已实现净盈亏（含手续费、资金费）
 	Trips       int     `json:"trips"`        // 完成的止盈趟数
+	Fees        float64 `json:"fees"`         // 累计估算手续费（按 maker 费率，止盈时记入；旧状态里没有这个字段，视为 0）
 
 	// MarginBlocked：交易所因可用保证金不足拒绝了入场单。这是正常状态（常见于没有设置停机线时），
 	// 引擎不再刷屏报错，等止盈释放保证金后自动继续。

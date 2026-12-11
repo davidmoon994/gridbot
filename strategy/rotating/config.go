@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 
 	"gridbot/exchange"
 )
@@ -59,7 +60,14 @@ type Config struct {
 
 	// MakerFeeRate 用于估算纯利润（入场、止盈都按 maker）。真实手续费由金库/交易所口径另行记账。
 	MakerFeeRate float64 `json:"maker_fee_rate"`
+
+	// IDPrefix 是本机器人所有订单号（clientOrderId）的前缀，默认 "rg"。
+	// 同一个真实账号上跑多个机器人时，每个机器人必须用不同的前缀，
+	// 否则对账会把别人的挂单当成自己的去认领或撤销。只允许字母、数字，可以以 "-" 结尾，总长 2~16。
+	IDPrefix string `json:"id_prefix"`
 }
+
+var idPrefixRe = regexp.MustCompile(`^[A-Za-z0-9]{2,15}-?$`)
 
 // WithDefaults 返回填充了默认值的副本。
 func (c Config) WithDefaults() Config {
@@ -74,6 +82,9 @@ func (c Config) WithDefaults() Config {
 	}
 	if c.RoundLimit <= 0 {
 		c.RoundLimit = 20
+	}
+	if c.IDPrefix == "" {
+		c.IDPrefix = "rg"
 	}
 	// 注意：IdleReanchorGrids 的 0 是合法取值（紧跟价格），所以这里不填默认值；
 	// 推荐默认值 6 由控制台的参数声明提供。
@@ -92,6 +103,9 @@ func (c Config) Validate() error {
 	case "auto", "long", "short":
 	default:
 		return fmt.Errorf("rotating: start_direction 非法: %q", c.StartDirection)
+	}
+	if c.IDPrefix != "" && !idPrefixRe.MatchString(c.IDPrefix) {
+		return fmt.Errorf("rotating: id_prefix %q 非法（只允许字母数字，可以以 - 结尾，总长 2~16）", c.IDPrefix)
 	}
 	if c.StepAbs <= 0 && c.StepPct <= 0 {
 		return errors.New("rotating: step_abs 和 step_pct 至少设置一个")

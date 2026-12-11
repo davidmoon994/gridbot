@@ -56,7 +56,20 @@ type Spec struct {
 	Vault           VaultSpec       `json:"vault"`
 	Sim             SimSpec         `json:"sim"`
 	TickIntervalSec int             `json:"tick_interval_sec"` // 策略周期，默认 2 秒
+
+	// AccountID 是机器人运行的真实交易所账号（在控制台里绑定的币安/OKX 实盘 API）。
+	// 为空 = 虚拟金库（纸面交易）。绑定了账号时，机器人会用真钱下单，Vault.Principal 的含义是“分配资金上限”。
+	AccountID string `json:"account_id"`
+	// ConfirmedLive 创建真实账号的机器人时必须为 true，是防止误操作的最后一道确认。
+	ConfirmedLive bool `json:"confirmed_live"`
+	// ParamsFrozen 为 true 表示 Params 已经包含全部参数（含默认值），不会再套用代码里的默认值。
+	// 创建时冻结：以后优化代码、修改默认值、新增参数，都不会改变这个机器人的行为。
+	// 约定：新增参数必须“零值 = 旧行为”，这样旧机器人缺这个字段时行为不变。
+	ParamsFrozen bool `json:"params_frozen"`
 }
+
+// IsReal 报告机器人是否跑在真实交易所账号上。
+func (s Spec) IsReal() bool { return s.AccountID != "" }
 
 // QuoteAssetOf 按交易对后缀推断计价币种。
 func QuoteAssetOf(symbol string) string {
@@ -92,6 +105,14 @@ func (s Spec) Normalize() (Spec, error) {
 	case StrategyRotating, StrategyLegacy:
 	default:
 		return s, fmt.Errorf("未知的策略类型 %q", s.StrategyType)
+	}
+	if s.IsReal() {
+		if s.StrategyType != StrategyRotating {
+			return s, errors.New("真实账号目前只支持新策略（轮换固定步长网格）；旧策略只能在虚拟金库里运行")
+		}
+		if !s.ConfirmedLive {
+			return s, errors.New("机器人会用真实资金下单，必须勾选确认后才能创建")
+		}
 	}
 	if s.QuoteAsset == "" {
 		s.QuoteAsset = QuoteAssetOf(s.Symbol)
@@ -181,6 +202,9 @@ func deref(p *float64) float64 {
 // 参数里没写的字段用推荐默认值：偏离重锚 6 格、停机线 20%。
 func (s Spec) RotatingConfig() (rotating.Config, error) {
 	cfg := rotating.Config{IdleReanchorGrids: 6, StopLineRatio: 0.2}
+	if s.ParamsFrozen {
+		cfg = rotating.Config{} // 已冻结：参数完整，不套用代码里的默认值
+	}
 	if err := json.Unmarshal(s.Params, &cfg); err != nil {
 		return cfg, fmt.Errorf("策略参数解析失败: %w", err)
 	}
@@ -214,11 +238,9 @@ type legacyParams struct {
 
 // LegacyConfig 把参数转成旧策略的 strategy.Config。默认值与原控制台一致。
 func (s Spec) LegacyConfig() (strategy.Config, error) {
-	p := legacyParams{GridCount: 8, EMAPeriod: 20, ATRPeriod: 14, ATRSpacingMultiplier: 0.6, MinSpacingPercent: 0.5,
-		MaxSpacingPercent: 3.05, RecenterThresholdGrids: 6, MinRecenterIntervalSec: 900, PerGridQuoteAmount: 50,
-		Mode: string(strategy.ModeNeutral), MaxTotalPositionQuote: 2000, StopLossPct: 15}
-	if err := json.Unmarshal(s.Params, &p); err != nil {
-		return strategy.Config{}, fmt.Errorf("策略参数解析失败: %w", err)
+	p, err := s.legacyParamsResolved()
+	if err != nil {
+		return strategy.Config{}, err
 	}
 	cfg := strategy.Config{
 		Symbol: s.Symbol, GridCount: p.GridCount, EMAPeriod: p.EMAPeriod, ATRPeriod: p.ATRPeriod,
@@ -231,4 +253,50 @@ func (s Spec) LegacyConfig() (strategy.Config, error) {
 		return cfg, err
 	}
 	return cfg, nil
+}
+
+// legacyParamsResolved 返回旧策略的完整参数：未冻结时先套用默认值，已冻结时只用保存的值。
+func (s Spec) legacyParamsResolved() (legacyParams, error) {
+	p := legacyParams{}
+	if !s.ParamsFrozen {
+		p = legacyParams{GridCount: 8, EMAPeriod: 20, ATRPeriod: 14, ATRSpacingMultiplier: 0.6, MinSpacingPercent: 0.5,
+			MaxSpacingPercent: 3.05, RecenterThresholdGrids: 6, MinRecenterIntervalSec: 900, PerGridQuoteAmount: 50,
+			Mode: string(strategy.ModeNeutral), MaxTotalPositionQuote: 2000, StopLossPct: 15}
+	}
+	if err := json.Unmarshal(s.Params, &p); err != nil {
+		return p, fmt.Errorf("策略参数解析失败: %w", err)
+	}
+	return p, nil
+}
+
+// Freeze 把策略参数连同所有默认值完整写进配置，并标记为已冻结。
+// 这样以后即使代码里的默认值改了，这个机器人也保持创建时的行为，改动一个策略不会悄悄影响别的机器人。
+func (s Spec) Freeze() (Spec, error) {
+	if s.ParamsFrozen {
+		return s, nil
+	}
+	switch s.StrategyType {
+	case StrategyRotating:
+		cfg, err := s.RotatingConfig()
+		if err != nil {
+			return s, err
+		}
+		b, err := json.Marshal(cfg)
+		if err != nil {
+			return s, err
+		}
+		s.Params = b
+	case StrategyLegacy:
+		p, err := s.legacyParamsResolved()
+		if err != nil {
+			return s, err
+		}
+		b, err := json.Marshal(p)
+		if err != nil {
+			return s, err
+		}
+		s.Params = b
+	}
+	s.ParamsFrozen = true
+	return s, nil
 }

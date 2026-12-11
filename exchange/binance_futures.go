@@ -586,3 +586,41 @@ func (b *BinanceFuturesExchange) GetAccountRules(ctx context.Context, symbol str
 }
 
 var _ AccountRulesProvider = (*BinanceFuturesExchange)(nil)
+
+// IsHedgeMode 查询账户当前的持仓模式：true = 双向持仓（Hedge Mode）。需要 API Key（只读接口）。
+func (b *BinanceFuturesExchange) IsHedgeMode(ctx context.Context) (bool, error) {
+	body, err := b.signedRequest(ctx, http.MethodGet, "/fapi/v1/positionSide/dual", url.Values{})
+	if err != nil {
+		return false, err
+	}
+	var raw struct {
+		DualSidePosition bool `json:"dualSidePosition"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return false, fmt.Errorf("解析持仓模式失败: %w", err)
+	}
+	return raw.DualSidePosition, nil
+}
+
+// GetFundingRate 读取当前资金费率（公开接口，不需要 Key）。
+func (b *BinanceFuturesExchange) GetFundingRate(ctx context.Context, symbol string) (float64, error) {
+	body, err := b.rawRequest(ctx, http.MethodGet, "/fapi/v1/premiumIndex", url.Values{"symbol": {symbol}}, false)
+	if err != nil {
+		return 0, err
+	}
+	var raw struct {
+		LastFundingRate string `json:"lastFundingRate"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return 0, fmt.Errorf("解析资金费率失败: %w", err)
+	}
+	if raw.LastFundingRate == "" {
+		return 0, fmt.Errorf("交易所没有返回 %s 的资金费率", symbol)
+	}
+	return parseFloat(raw.LastFundingRate), nil
+}
+
+var (
+	_ HedgeModeChecker    = (*BinanceFuturesExchange)(nil)
+	_ FundingRateProvider = (*BinanceFuturesExchange)(nil)
+)

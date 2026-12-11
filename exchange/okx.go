@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -695,3 +696,74 @@ func (o *OKXExchange) SetLeverage(ctx context.Context, symbol string, leverage f
 	_, err := o.signedPost(ctx, "/api/v5/account/set-leverage", body)
 	return err
 }
+
+// ---- 新策略需要的可选能力：持仓模式 / 资金费率 / 费率规则 ----
+
+// IsHedgeMode 查询账户当前是否为双向持仓（OKX 叫 long_short_mode）。需要 API Key（只读权限即可）。
+func (o *OKXExchange) IsHedgeMode(ctx context.Context) (bool, error) {
+	data, err := o.signedGet(ctx, "/api/v5/account/config", nil)
+	if err != nil {
+		return false, err
+	}
+	var arr []struct {
+		PosMode string `json:"posMode"` // "long_short_mode" | "net_mode"
+	}
+	if err := json.Unmarshal(data, &arr); err != nil {
+		return false, fmt.Errorf("解析持仓模式失败: %w", err)
+	}
+	if len(arr) == 0 || arr[0].PosMode == "" {
+		return false, errors.New("OKX 没有返回账户持仓模式")
+	}
+	return arr[0].PosMode == "long_short_mode", nil
+}
+
+// GetFundingRate 读取永续合约当前资金费率（公开接口）。正数 = 多头付给空头。
+func (o *OKXExchange) GetFundingRate(ctx context.Context, symbol string) (float64, error) {
+	if o.isSpot() {
+		return 0, errors.New("现货没有资金费率")
+	}
+	data, err := o.publicGet(ctx, "/api/v5/public/funding-rate", url.Values{"instId": {o.instId(symbol)}})
+	if err != nil {
+		return 0, err
+	}
+	var arr []struct {
+		FundingRate string `json:"fundingRate"`
+	}
+	if err := json.Unmarshal(data, &arr); err != nil {
+		return 0, fmt.Errorf("解析资金费率失败: %w", err)
+	}
+	if len(arr) == 0 || arr[0].FundingRate == "" {
+		return 0, fmt.Errorf("OKX 没有返回 %s 的资金费率", symbol)
+	}
+	return parseF(arr[0].FundingRate), nil
+}
+
+// GetAccountRules 读取账户的手续费率。OKX 返回的费率“负数 = 扣费、正数 = 返佣”，
+// 这里统一换成和币安一致的口径：正数 = 成本。最大杠杆/维持保证金率这里不读（返回 0 = 未取到）。
+func (o *OKXExchange) GetAccountRules(ctx context.Context, symbol string) (*AccountRules, error) {
+	if o.isSpot() {
+		return nil, errors.New("现货暂不支持读取账户费率")
+	}
+	family := strings.TrimSuffix(o.instId(symbol), "-SWAP")
+	data, err := o.signedGet(ctx, "/api/v5/account/trade-fee", url.Values{"instType": {"SWAP"}, "instFamily": {family}})
+	if err != nil {
+		return nil, err
+	}
+	var arr []struct {
+		Maker string `json:"maker"`
+		Taker string `json:"taker"`
+	}
+	if err := json.Unmarshal(data, &arr); err != nil {
+		return nil, fmt.Errorf("解析费率失败: %w", err)
+	}
+	if len(arr) == 0 || (arr[0].Maker == "" && arr[0].Taker == "") {
+		return nil, errors.New("OKX 没有返回手续费率")
+	}
+	return &AccountRules{MakerFee: -parseF(arr[0].Maker), TakerFee: -parseF(arr[0].Taker)}, nil
+}
+
+var (
+	_ HedgeModeChecker     = (*OKXExchange)(nil)
+	_ FundingRateProvider  = (*OKXExchange)(nil)
+	_ AccountRulesProvider = (*OKXExchange)(nil)
+)

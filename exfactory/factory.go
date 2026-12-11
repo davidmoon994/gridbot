@@ -37,6 +37,23 @@ func Build(cred store.ExchangeCredential) (exchange.Exchange, error) {
 	}
 }
 
+// BuildAccount 根据“多账号”里的一个真实账号构造交易所实例。
+// 机器人账号一律是实盘 API、一律要求双向持仓（新策略同时持有多空）。
+func BuildAccount(a store.TradingAccount) (exchange.Exchange, error) {
+	switch a.ExchangeType {
+	case "binance_futures":
+		ex := exchange.NewBinanceFuturesExchange(a.APIKey, a.APISecret, false)
+		ex.HedgeMode = true
+		return ex, nil
+	case "okx":
+		ex := exchange.NewOKXExchange(a.APIKey, a.APISecret, a.Passphrase, false)
+		ex.PositionMode = "long_short"
+		return ex, nil
+	default:
+		return nil, fmt.Errorf("机器人账号暂不支持的交易所类型: %s（支持 binance_futures / okx）", a.ExchangeType)
+	}
+}
+
 // IsSupported 判断某个交易所类型字符串是否受支持
 func IsSupported(exchangeType string) bool {
 	for _, t := range SupportedExchangeTypes {

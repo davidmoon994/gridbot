@@ -47,6 +47,7 @@ type View struct {
 	Reanchors     int         `json:"reanchors"`
 	Trips         int         `json:"trips"`
 	RealizedNet   float64     `json:"realized_net"`
+	Fees          float64     `json:"fees"`
 	Stopped       bool        `json:"stopped"`
 	StopKind      string      `json:"stop_kind,omitempty"`
 	StopReason    string      `json:"stop_reason,omitempty"`
@@ -68,7 +69,7 @@ func (e *Engine) View(price float64) View {
 	v := View{
 		Type: TypeRotatingGrid, Symbol: e.cfg.Symbol, Price: price, Initialized: st.Initialized, Direction: st.Dir, Round: st.Round,
 		RoundLimit: e.cfg.RoundLimit, Origin: st.Origin, Step: st.Step, Qty: st.Qty, Profit: st.Profit, ProfitTarget: e.cfg.ProfitTarget,
-		Banked: st.Banked, Locks: st.Locks, Flips: st.Flips, Reanchors: st.Reanchors, Trips: st.Trips, RealizedNet: st.RealizedNet,
+		Banked: st.Banked, Locks: st.Locks, Flips: st.Flips, Reanchors: st.Reanchors, Trips: st.Trips, RealizedNet: st.RealizedNet, Fees: st.Fees,
 		Stopped: st.Stopped, StopKind: st.StopKind, StopReason: st.StopReason, MarginBlocked: st.MarginBlocked, Config: e.cfg,
 		Lots: []LotView{}, Entries: []EntryView{},
 	}

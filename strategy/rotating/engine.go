@@ -22,6 +22,12 @@ type Env struct {
 	FundingRate func() (rate float64, ok bool)
 	// Now 返回当前时间，测试时可替换。
 	Now func() time.Time
+	// Capital 是分配给本机器人的资金（计价货币）。真实账号没有“金库”，没设置 Equity 时，
+	// 引擎用它按自己的台账算容量口径净值：Capital + 已实现净盈亏 − 已落袋利润 + 浮盈亏。
+	// 在引擎内部算，是因为 Equity 回调是在引擎持锁时调用的，回调里不能再读引擎状态。
+	Capital float64
+	// MergeProfit 为 true 时，落袋利润也计入容量口径净值（复利）。
+	MergeProfit bool
 }
 
 func (v Env) now() time.Time {
@@ -287,13 +293,14 @@ func (e *Engine) reconcile(ctx context.Context, ex exchange.Exchange, evs *[]str
 		knownEntry[en.OrderID] = true
 	}
 	for _, o := range open {
-		if !strings.HasPrefix(o.ClientOrderID, "rg") {
+		pfx := e.idPrefix()
+		if !strings.HasPrefix(o.ClientOrderID, pfx) {
 			continue
 		}
-		if len(o.ClientOrderID) < 4 {
+		if len(o.ClientOrderID) < len(pfx)+2 {
 			continue
 		}
-		switch o.ClientOrderID[2] {
+		switch o.ClientOrderID[len(pfx)] {
 		case 'T':
 			if knownTP[o.ExchangeOrderID] {
 				continue
@@ -374,6 +381,7 @@ func (e *Engine) closeLot(l *Lot, exit float64, evs *[]strategy.Event) {
 	}
 	fee := e.cfg.MakerFeeRate * (l.EntryPrice + exit) * l.Qty
 	net := gross - fee
+	e.st.Fees += fee
 	e.st.Profit += net
 	e.st.RealizedNet += net
 	e.st.Trips++
@@ -439,7 +447,7 @@ func (e *Engine) ensureTPs(ctx context.Context, ex exchange.Exchange, tk *exchan
 			Symbol: e.cfg.Symbol, Type: exchange.OrderTypeLimit, Price: l.TPPrice, Quantity: l.Qty, ReduceOnly: true,
 		}
 		seq := e.nextSeq()
-		req.ClientOrderID = clientID('T', l.Dir, l.Slot, seq)
+		req.ClientOrderID = clientID(e.idPrefix(), 'T', l.Dir, l.Slot, seq)
 		if l.Dir == DirLong {
 			req.Side, req.PositionSide = exchange.SideSell, exchange.PositionLong
 		} else {
@@ -501,6 +509,42 @@ func (e *Engine) applyTriggers(price float64, evs *[]strategy.Event) {
 // ---- 停机线 ----
 
 // marginNow 返回按当前价计算的多空总保证金（多空相加）。
+// idPrefix 返回订单号前缀（配置为空时用默认的 rg）。
+func (e *Engine) idPrefix() string {
+	if e.cfg.IDPrefix == "" {
+		return "rg"
+	}
+	return e.cfg.IDPrefix
+}
+
+// hasEquity 报告是否能算出净值（用于决定停机线是否生效）。
+func (e *Engine) hasEquity() bool { return e.env.Equity != nil || e.env.Capital > 0 }
+
+// capacityEquity 返回停机线使用的容量口径净值。调用方必须已持锁。
+func (e *Engine) capacityEquity(price float64) float64 {
+	if e.env.Equity != nil {
+		return e.env.Equity()
+	}
+	if e.env.Capital <= 0 {
+		return 0
+	}
+	net := e.st.RealizedNet
+	if !e.env.MergeProfit {
+		net -= e.st.Banked
+	}
+	var unreal float64
+	if price > 0 {
+		for _, l := range e.st.Lots {
+			if l.Dir == DirLong {
+				unreal += (price - l.EntryPrice) * l.Qty
+			} else {
+				unreal += (l.EntryPrice - price) * l.Qty
+			}
+		}
+	}
+	return e.env.Capital + net + unreal
+}
+
 func (e *Engine) marginNow(price float64) float64 {
 	var q float64
 	for _, l := range e.st.Lots {
@@ -511,10 +555,10 @@ func (e *Engine) marginNow(price float64) float64 {
 
 // stopCapacityLots 返回在停机线之内还能再开多少笔（按单笔数量估算）。-1 表示不限制。
 func (e *Engine) stopCapacityLots(price float64) int {
-	if e.cfg.StopLineRatio <= 0 || e.env.Equity == nil {
+	if e.cfg.StopLineRatio <= 0 || !e.hasEquity() {
 		return -1
 	}
-	eq := e.env.Equity()
+	eq := e.capacityEquity(price)
 	if eq <= 0 {
 		return 0
 	}
@@ -530,8 +574,8 @@ func (e *Engine) applyStopLine(ctx context.Context, ex exchange.Exchange, price 
 	if e.st.Stopped {
 		// 可选的自动恢复：只对停机线触发的停机生效；保证金占比降到停机线的 80% 以下，
 		// 并且还能再开至少一笔（避免刚恢复又立刻停机来回抖动）。
-		if e.cfg.StopLineResume && e.st.StopKind == "line" && e.cfg.StopLineRatio > 0 && e.env.Equity != nil {
-			if eq := e.env.Equity(); eq > 0 && e.marginNow(price)/eq <= 0.8*e.cfg.StopLineRatio && e.stopCapacityLots(price) >= 1 {
+		if e.cfg.StopLineResume && e.st.StopKind == "line" && e.cfg.StopLineRatio > 0 && e.hasEquity() {
+			if eq := e.capacityEquity(price); eq > 0 && e.marginNow(price)/eq <= 0.8*e.cfg.StopLineRatio && e.stopCapacityLots(price) >= 1 {
 				e.st.Stopped, e.st.StopKind, e.st.StopReason = false, "", ""
 				*evs = append(*evs, e.ev("resume", fmt.Sprintf("保证金占比已降到停机线的 80%% 以下，恢复开新单（占比 %.1f%%）", e.marginNow(price)/eq*100)))
 			}
@@ -564,6 +608,16 @@ func (e *Engine) Freeze(ctx context.Context, ex exchange.Exchange, reason string
 	e.st.Stopped, e.st.StopKind, e.st.StopReason = true, "floor", reason
 	e.cancelAllEntries(ctx, ex, &evs)
 	evs = append(evs, e.ev("freeze", "已冻结：不再开新单，所有持仓与止盈单保留。"+reason))
+	return evs
+}
+
+// CancelEntries 撤掉所有挂着的入场单，不改变运行状态（不冻结）：持仓和止盈单保留，
+// 下次启动时引擎会重新铺基础单。真实账号的机器人停止时调用。
+func (e *Engine) CancelEntries(ctx context.Context, ex exchange.Exchange) []strategy.Event {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var evs []strategy.Event
+	e.cancelAllEntries(ctx, ex, &evs)
 	return evs
 }
 
@@ -677,7 +731,7 @@ func (e *Engine) syncLadder(ctx context.Context, ex exchange.Exchange, tk *excha
 		}
 		req := exchange.OrderRequest{Symbol: e.cfg.Symbol, Type: exchange.OrderTypeLimit, Price: px, Quantity: e.st.Qty}
 		seq := e.nextSeq()
-		req.ClientOrderID = clientID('E', e.st.Dir, s, seq)
+		req.ClientOrderID = clientID(e.idPrefix(), 'E', e.st.Dir, s, seq)
 		if e.st.Dir == DirLong {
 			req.Side, req.PositionSide = exchange.SideBuy, exchange.PositionLong
 		} else {

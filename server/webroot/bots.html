@@ -66,26 +66,43 @@
 </head>
 <body>
 <header>
-  <div class="brand">GRIDBOT · 虚拟机器人</div>
+  <div class="brand">GRIDBOT · 机器人</div>
   <a href="/">移动网格（实盘/测试网）</a>
-  <a class="on" href="/bots.html">虚拟机器人</a>
+  <a class="on" href="/bots.html">机器人</a>
   <div class="sep"></div>
   <button id="logoutBtn" style="font-size:12px;padding:6px 12px">退出登录</button>
 </header>
 <div class="layout">
   <aside class="sidebar">
-    <h3>新建机器人</h3>
+    <h3>交易所账号</h3>
+    <div id="acctList" class="help">加载中…</div>
+    <details id="bindBox"><summary>绑定新账号（币安合约 / OKX 合约）</summary>
+      <form id="bindForm" autocomplete="off">
+        <label>名称</label><input id="b_name" placeholder="例如 币安主账号" required />
+        <label>交易所</label><select id="b_ex"><option value="binance_futures">币安合约</option><option value="okx">OKX 合约</option></select>
+        <label>API Key</label><input id="b_key" required />
+        <label>API Secret</label><input id="b_secret" type="password" required />
+        <div id="b_pp_box" style="display:none"><label>Passphrase（OKX 必填）</label><input id="b_pp" type="password" /></div>
+        <div class="help">只需要「读取」和「合约交易」权限，不要开「提现」；建议在交易所给 API 设置本服务器的 IP 白名单。账号必须是双向持仓模式。绑定时会真实连一次交易所做校验。</div>
+        <button type="submit">绑定并校验</button><div class="err" id="bindErr"></div>
+      </form>
+    </details>
+    <h3 style="margin-top:18px">新建机器人</h3>
     <form id="createForm" autocomplete="off">
       <label>名称</label><input id="f_name" placeholder="例如 ETH 新策略 A" required />
       <label>策略</label><select id="f_strategy"></select>
       <div class="help" id="f_desc"></div>
+      <label>运行账号</label>
+      <select id="f_account"><option value="">虚拟金库（纸面交易，用币安实时行情）</option></select>
+      <div class="help" id="f_acc_help"></div>
+      <div id="liveConfirmBox" style="display:none"><label><input id="f_confirm" type="checkbox" /> 我确认：这个机器人会用真实资金下单，我已了解风险</label></div>
       <label>交易对</label><input id="f_symbol" value="ETHUSDC" required />
-      <label>金库本金 <small>（虚拟资金，计价币种）</small></label><input id="f_principal" type="number" step="any" value="1000" required />
+      <label id="l_principal">金库本金 <small>（虚拟资金，计价币种）</small></label><input id="f_principal" type="number" step="any" value="1000" required />
       <label>杠杆</label><input id="f_leverage" type="number" step="any" value="10" />
       <label>账户保底：净值回撤 % <small>（0=关闭）</small></label><input id="f_floor" type="number" step="any" value="0" min="0" max="99" />
       <div class="help">新策略：净值从峰值回撤达到该比例就冻结（不再开新单，持仓与止盈单保留），需在详情页手动「解除停机」。</div>
       <div id="paramFields"></div>
-      <details><summary>模拟撮合设置（高级）</summary>
+      <details id="simBox"><summary>模拟撮合设置（高级）</summary>
         <label>限价成交口径</label>
         <select id="s_fill"><option value="trade_through">穿价（保守，默认）</option><option value="touch">触价（乐观）</option></select>
         <label>下单延迟 ms <small>（默认 200）</small></label><input id="s_olat" type="number" placeholder="200" />
@@ -132,6 +149,7 @@ function sgn(n, d=2){ return (n>0?'+':'') + fmt(n, d); }
 const STRAT_LABEL = {rotating_grid:'轮换网格（新）', ema_atr_grid:'EMA/ATR（旧）'};
 
 let catalog = [], selected = null, checked = new Set(), tab = 'list', lastList = [];
+let accounts = [], floorTouched = false;
 
 // ---------- 创建表单（由参数声明生成） ----------
 function renderParamFields(){
@@ -171,21 +189,72 @@ function collectSpec(){
   return { name: $('f_name').value.trim(), strategy_type: st.type, symbol: $('f_symbol').value.trim().toUpperCase(), params,
     vault: { principal: Number($('f_principal').value), leverage: Number($('f_leverage').value) || 10, merge_profit: $('s_merge').checked,
       equity_floor_pct: Number($('f_floor').value) || 0 },
-    sim, start: $('f_start').checked };
+    sim, account_id: $('f_account').value, confirmed_live: $('f_confirm').checked, start: $('f_start').checked };
 }
 $('createForm').addEventListener('submit', async e => {
   e.preventDefault(); $('createErr').textContent = '';
   try{
-    const r = await post('/api/bots', collectSpec());
+    const sp = collectSpec();
+    if(sp.account_id){
+      if(!sp.confirmed_live) throw new Error('请先勾选“我确认…”再创建真实账号的机器人');
+      if(!confirm('即将创建【真实账号】机器人「'+sp.name+'」\n账号 '+($('f_account').selectedOptions[0].textContent)+'\n交易对 '+sp.symbol+'，分配资金 '+sp.vault.principal+'，杠杆 '+sp.vault.leverage+'x\n它会用真实资金下单。确认创建？')) return;
+    }
+    const r = await post('/api/bots', sp);
     if(r.start_error) $('createErr').textContent = '已创建，但启动失败：' + r.start_error;
     $('f_name').value = ''; selected = r.id; await refresh();
   }catch(err){ $('createErr').textContent = err.message; }
 });
 $('f_strategy').addEventListener('change', renderParamFields);
+$('f_strategy').addEventListener('change', applyAccount);
+$('f_account').addEventListener('change', () => { if($('f_account').value) $('f_start').checked = false; applyAccount(); });
+$('f_floor').addEventListener('input', () => { floorTouched = true; });
+
+// ---------- 交易所账号 / 运行账号 ----------
+const ACC_HELP = {
+  virtual: '纸面交易：订单不会发到交易所，资金是虚拟的，行情用币安主网实时数据。',
+  real: '⚠ 用这个账号的 API 真实下单，会动用真钱。建议先用虚拟金库验证策略。启动前会检查：账号是双向持仓、该交易对没有遗留持仓和挂单、可用余额够分配资金。停止机器人只撤入场单，持仓和止盈单会留在交易所。创建后不会自动启动，请在详情页确认后手动启动。'
+};
+function accBadge(id, name){ return id ? '<span class="badge warn">' + esc(name || '真实账号') + '</span>' : ''; }
+async function loadAccounts(){ try{ accounts = await api('/api/accounts') || []; }catch(e){ accounts = []; } renderAccounts(); applyAccount(); }
+function renderAccounts(){
+  $('acctList').innerHTML = accounts.length ? accounts.map(a => `<div style="display:flex;gap:8px;align-items:center;margin:4px 0">
+      <span style="flex:1"><b>${esc(a.name)}</b> <span class="mut">${esc(a.exchange_name)} · ${esc(a.key_hint)} · ${a.bot_count} 个机器人</span></span>
+      <button class="unbind" data-id="${esc(a.id)}" ${a.bot_count>0?'disabled title="还有机器人在用这个账号，请先删除它们"':''}>解绑</button></div>`).join('')
+    : '还没有绑定账号。绑定后，机器人才能选择真实账号运行；不绑定也可以只用虚拟金库。';
+  for(const b of $('acctList').querySelectorAll('.unbind')) b.onclick = async () => {
+    const a = accounts.find(x => x.id === b.dataset.id);
+    if(!confirm('解绑账号「'+a.name+'」？本地保存的 API 凭证会被删除（交易所里的 API 不受影响，可以去交易所删除）。')) return;
+    try{ await api('/api/accounts/' + encodeURIComponent(a.id), {method:'DELETE'}); await loadAccounts(); }
+    catch(e){ $('bindErr').textContent = e.message; $('bindBox').open = true; }
+  };
+}
+$('b_ex').addEventListener('change', () => { $('b_pp_box').style.display = $('b_ex').value === 'okx' ? '' : 'none'; });
+$('bindForm').addEventListener('submit', async e => {
+  e.preventDefault(); $('bindErr').textContent = '校验中…（会真实连一次交易所）';
+  try{
+    await post('/api/accounts', {name: $('b_name').value, exchange_type: $('b_ex').value, api_key: $('b_key').value, api_secret: $('b_secret').value, passphrase: $('b_pp').value});
+    $('b_key').value = ''; $('b_secret').value = ''; $('b_pp').value = ''; $('b_name').value = ''; $('bindErr').textContent = '';
+    $('bindBox').open = false; await loadAccounts();
+  }catch(err){ $('bindErr').textContent = err.message; }
+});
+function applyAccount(){
+  const isRot = $('f_strategy').value === 'rotating_grid', sel = $('f_account'), cur = sel.value;
+  sel.innerHTML = '<option value="">虚拟金库（纸面交易，用币安实时行情）</option>' + accounts.map(a =>
+    `<option value="${esc(a.id)}" ${isRot ? '' : 'disabled'}>${esc(a.exchange_name)} · ${esc(a.name)}（${esc(a.key_hint)}）${isRot ? '' : '（仅新策略）'}</option>`).join('');
+  sel.value = [...sel.options].some(o => o.value === cur && !o.disabled) ? cur : '';
+  const real = sel.value !== '';
+  $('f_acc_help').textContent = real ? ACC_HELP.real : ACC_HELP.virtual;
+  $('l_principal').innerHTML = real ? '分配资金上限 <small>（从真实账号里拿出多少给这个机器人，计价币种）</small>' : '金库本金 <small>（虚拟资金，计价币种）</small>';
+  $('simBox').style.display = real ? 'none' : '';
+  $('liveConfirmBox').style.display = real ? '' : 'none';
+  if(!real) $('f_confirm').checked = false;
+  // 净值保底：真实账号默认 15%（可改、可关）；没手动改过才自动切换
+  if(!floorTouched) $('f_floor').value = real ? '15' : '0';
+}
 $('btnRules').addEventListener('click', async () => {
   const sym = $('f_symbol').value.trim().toUpperCase(); $('rulesMsg').textContent = '读取中…';
   try{
-    const r = await api('/api/bots/account-rules?symbol=' + encodeURIComponent(sym));
+    const r = await api('/api/bots/account-rules?symbol=' + encodeURIComponent(sym) + '&account_id=' + encodeURIComponent($('f_account').value));
     if(!r.available){ $('rulesMsg').textContent = '不可用：' + r.error + '（将使用默认值）'; return; }
     $('s_maker').value = r.maker_fee; $('s_taker').value = r.taker_fee; if(r.maint_margin_rate) $('s_mmr').value = r.maint_margin_rate;
     $('rulesMsg').textContent = '已填入你账户的费率：maker ' + (r.maker_fee*100).toFixed(4) + '% / taker ' + (r.taker_fee*100).toFixed(4) + '%';
@@ -203,7 +272,7 @@ function renderList(list){
   const rows = list.map(b => `
     <tr class="row ${b.id===selected?'sel':''}" data-id="${esc(b.id)}">
       <td class="l"><input type="checkbox" class="cmpck" data-id="${esc(b.id)}" ${checked.has(b.id)?'checked':''} /></td>
-      <td class="l">${esc(b.name)}</td><td class="l mut">${STRAT_LABEL[b.strategy_type]||esc(b.strategy_type)}</td><td class="l mono">${esc(b.symbol)}</td>
+      <td class="l">${esc(b.name)} ${accBadge(b.account_id, b.account_name)}</td><td class="l mut">${STRAT_LABEL[b.strategy_type]||esc(b.strategy_type)}</td><td class="l mono">${esc(b.symbol)}</td>
       <td class="l">${statusBadge(b)}</td>
       <td class="mono">${fmt(b.equity)} <span class="mut">${esc(b.asset)}</span></td>
       <td class="mono ${cls(b.return_pct)}">${sgn(b.return_pct)}%</td>
@@ -267,34 +336,43 @@ async function renderDetail(){
   let d, evs, eq;
   try{ [d, evs, eq] = await Promise.all([api('/api/bots/'+selected), api('/api/bots/'+selected+'/events?limit=60'), api('/api/bots/'+selected+'/equity?limit=800')]); }
   catch(e){ $('detailBox').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
-  const s = d.summary, a = d.account;
+  const s = d.summary, a = d.account, real = !!s.account_id;
   const orders = (d.open_orders||[]).map(o => `<tr><td class="l">${esc(o.side)}/${esc(o.position_side)}</td><td class="mono">${fmt(o.price,2)}</td><td class="mono">${o.quantity}</td><td class="l mono mut">${esc(o.client_order_id)}</td></tr>`).join('') || '<tr><td colspan="4" class="mut l">没有挂单</td></tr>';
   const pos = (d.positions||[]).map(p => `<tr><td class="l">${p.position_side==='long'?'多':'空'}</td><td class="mono">${p.quantity}</td><td class="mono">${fmt(p.entry_price,2)}</td><td class="mono">${fmt(p.mark_price,2)}</td><td class="mono ${cls(p.unrealized_pnl)}">${sgn(p.unrealized_pnl,3)}</td><td class="mono">${p.liquidation_price?fmt(p.liquidation_price,2):'—'}</td></tr>`).join('') || '<tr><td colspan="6" class="mut l">没有持仓</td></tr>';
   const chart = lineChart([{points: (eq||[]).map(p => ({x: new Date(p.t).getTime(), y: s.principal ? (p.equity - s.principal) / s.principal * 100 : 0}))}]);
   $('detailBox').innerHTML = `
-    <div class="box"><h4>${esc(s.name)} <span class="mut">· ${STRAT_LABEL[s.strategy_type]||''} · ${esc(s.symbol)}</span> ${statusBadge(s)}</h4>
+    <div class="box"><h4>${esc(s.name)} <span class="mut">· ${STRAT_LABEL[s.strategy_type]||''} · ${esc(s.symbol)}</span> ${accBadge(s.account_id, s.account_name)} ${statusBadge(s)}</h4>
       <div class="actions">
         ${s.running ? '<button id="btnStop">停止</button>' : '<button id="btnStart">启动</button>'}
         <button id="btnDel" class="danger">删除</button>
-        <span class="mut" style="margin-left:14px">调整金库本金：</span><input id="adjDelta" type="number" step="any" placeholder="±数额" /><button id="btnAdj">应用</button>
+        ${real ? '<span class="mut" style="margin-left:14px">真实账号：停止时只撤入场单，持仓和止盈单保留在交易所</span>'
+               : '<span class="mut" style="margin-left:14px">调整金库本金：</span><input id="adjDelta" type="number" step="any" placeholder="±数额" /><button id="btnAdj">应用</button>'}
       </div><div class="err" id="actErr">${s.last_error?esc(s.last_error):''}</div>
       <div class="cards">
-        ${card('金库本金', fmt(a.principal))}${card('净值', fmt(a.equity))}${card('容量口径净值', fmt(a.capacity_equity))}
+        ${card(real ? '分配资金' : '金库本金', fmt(a.principal))}${card('净值', fmt(a.equity))}${card('容量口径净值', fmt(a.capacity_equity))}
         ${card('收益率', sgn(s.return_pct)+'%', cls(s.return_pct))}${card('浮盈亏', sgn(a.unrealized,3), cls(a.unrealized))}
         ${card('已用保证金', fmt(a.used_margin)+' <span class="mut">('+fmt(a.margin_share*100,1)+'%)</span>')}${card('可用保证金', fmt(a.available))}
-        ${card('手续费', fmt(a.fees,4))}${card('资金费', sgn(a.funding,4), cls(a.funding))}${card('利润池（已落袋）', fmt(a.banked,4))}
+        ${card(real ? '手续费（估算）' : '手续费', fmt(a.fees,4))}${card('资金费', real ? '<span class="mut">未计入</span>' : sgn(a.funding,4), real ? '' : cls(a.funding))}${card('利润池（已落袋）', fmt(a.banked,4))}
         ${card('最大回撤', s.max_drawdown_pct>0?'-'+fmt(s.max_drawdown_pct,1)+'%':'—', 'neg')}${card('触价未成交', s.touched_not_filled)}</div>
       <h4>收益率曲线（占本金 %）</h4>${chart}</div>
     ${s.strategy_type==='rotating_grid' ? rotatingView(d.rotating) : legacyView(d.legacy)}
-    <div class="two"><div class="box"><h4>持仓（虚拟账户）</h4><table><thead><tr><th class="l">方向</th><th>数量</th><th>均价</th><th>标记价</th><th>浮盈亏</th><th>强平价(估)</th></tr></thead><tbody>${pos}</tbody></table>
+    <div class="two"><div class="box"><h4>${real ? '持仓（交易所账户，该交易对）' : '持仓（虚拟账户）'}</h4><table><thead><tr><th class="l">方向</th><th>数量</th><th>均价</th><th>标记价</th><th>浮盈亏</th><th>强平价(估)</th></tr></thead><tbody>${pos}</tbody></table>
       <h4 style="margin-top:12px">挂单（${(d.open_orders||[]).length}）</h4><div style="max-height:240px;overflow:auto"><table><thead><tr><th class="l">方向</th><th>价格</th><th>数量</th><th class="l">订单号</th></tr></thead><tbody>${orders}</tbody></table></div></div>
     <div class="box"><h4>事件（最近 ${(evs||[]).length} 条）</h4><div class="events">${(evs||[]).map(e=>`<div><span class="mut">${new Date(e.created_at).toLocaleTimeString('zh-CN')}</span> <b>${esc(e.type)}</b> ${esc(e.message)}</div>`).join('') || '<div class="mut">暂无</div>'}</div></div></div>`;
   const act = async fn => { try{ await fn(); await refresh(); }catch(e){ $('actErr').textContent = e.message; } };
-  if($('btnStart')) $('btnStart').onclick = () => act(() => post('/api/bots/'+selected+'/start'));
+  if($('btnStart')) $('btnStart').onclick = () => { if(real && !confirm('启动【真实账号】机器人「'+s.name+'」（'+s.account_name+'）？它会立刻用真实资金在 '+s.symbol+' 上挂单。')) return; act(() => post('/api/bots/'+selected+'/start')); };
   if($('btnResume')) $('btnResume').onclick = () => act(() => post('/api/bots/'+selected+'/resume'));
   if($('btnStop')) $('btnStop').onclick = () => act(() => post('/api/bots/'+selected+'/stop'));
-  $('btnDel').onclick = () => { if(confirm('删除机器人「'+s.name+'」及其全部数据？此操作不可恢复。')) act(async()=>{ await api('/api/bots/'+selected,{method:'DELETE'}); selected=null; }); };
-  $('btnAdj').onclick = () => act(() => post('/api/bots/'+selected+'/vault/adjust', {delta: Number($('adjDelta').value)}));
+  $('btnDel').onclick = async () => {
+    if(!confirm('删除机器人「'+s.name+'」及其全部数据？此操作不可恢复。')) return;
+    try{ await api('/api/bots/'+selected,{method:'DELETE'}); selected = null; await refresh(); }
+    catch(e){
+      if(String(e.message).includes('强制删除') && confirm(e.message + '\n\n仍要强制删除吗？删除后这些持仓和止盈单需要你在币安手动处理。')){
+        try{ await api('/api/bots/'+selected+'?force=1',{method:'DELETE'}); selected = null; await refresh(); }catch(e2){ $('actErr').textContent = e2.message; }
+      } else { $('actErr').textContent = e.message; }
+    }
+  };
+  if($('btnAdj')) $('btnAdj').onclick = () => act(() => post('/api/bots/'+selected+'/vault/adjust', {delta: Number($('adjDelta').value)}));
 }
 
 // ---------- 并排对比 ----------
@@ -307,7 +385,7 @@ async function renderCompare(){
   const row = (label, f, hint) => `<tr><td class="l" ${hint?`title="${hint}"`:''}>${label}</td>${items.map(it => `<td class="mono">${f(it.summary)}</td>`).join('')}</tr>`;
   $('viewCmp').innerHTML = `<div class="box"><h4>收益率曲线（占各自金库本金 %）</h4><div class="legend">${legend}</div>${lineChart(series, 900, 280)}</div>
     <div class="box"><table><thead><tr><th class="l">指标</th>${items.map(it=>`<th>${esc(it.summary.name)}</th>`).join('')}</tr></thead><tbody>
-    ${row('策略', s=>STRAT_LABEL[s.strategy_type]||s.strategy_type)}${row('交易对', s=>esc(s.symbol))}${row('金库本金', s=>fmt(s.principal)+' '+esc(s.asset))}
+    ${row('运行账号', s=>esc(s.account_name||'虚拟金库'))}${row('策略', s=>STRAT_LABEL[s.strategy_type]||s.strategy_type)}${row('交易对', s=>esc(s.symbol))}${row('金库本金', s=>fmt(s.principal)+' '+esc(s.asset))}
     ${row('净值', s=>fmt(s.equity))}${row('收益率', s=>`<span class="${cls(s.return_pct)}">${sgn(s.return_pct)}%</span>`)}
     ${row('最大回撤', s=>s.max_drawdown_pct>0?'-'+fmt(s.max_drawdown_pct,1)+'%':'—')}${row('浮盈亏', s=>sgn(s.unrealized,3))}
     ${row('手续费 / 本金', s=>fmt(s.fees_pct_of_principal,2)+'%')}${row('资金费', s=>sgn(s.funding,4))}${row('止盈趟数', s=>s.trips)}
@@ -329,7 +407,7 @@ $('logoutBtn').onclick = async () => { await fetch('/api/auth/logout', {method:'
 (async () => {
   catalog = await api('/api/bots/strategies');
   $('f_strategy').innerHTML = catalog.map(c => `<option value="${esc(c.type)}">${esc(c.label)}</option>`).join('');
-  renderParamFields(); await refresh();
+  renderParamFields(); await loadAccounts(); await refresh();
   setInterval(() => { if(!document.hidden) refresh(); }, 4000);
 })();
 </script>

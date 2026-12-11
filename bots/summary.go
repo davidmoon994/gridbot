@@ -20,6 +20,8 @@ type Summary struct {
 	Name         string    `json:"name"`
 	StrategyType string    `json:"strategy_type"`
 	Symbol       string    `json:"symbol"`
+	AccountID    string    `json:"account_id"`   // 真实账号 ID；空 = 虚拟金库
+	AccountName  string    `json:"account_name"` // 账号显示名称；虚拟金库为“虚拟金库”
 	Running      bool      `json:"running"`
 	CreatedAt    time.Time `json:"created_at"`
 
@@ -90,7 +92,7 @@ func maxDrawdownPct(points []store.EquityPoint, principal float64) float64 {
 	return worst * 100
 }
 
-func (s *Service) summarize(rec *store.BotRecord) (Summary, *runtime, *virtual.Virtual, Spec, error) {
+func (s *Service) summarize(rec *store.BotRecord) (Summary, *runtime, acctView, Spec, error) {
 	spec, err := s.loadSpec(rec)
 	if err != nil {
 		return Summary{}, nil, nil, spec, err
@@ -98,16 +100,29 @@ func (s *Service) summarize(rec *store.BotRecord) (Summary, *runtime, *virtual.V
 	s.mu.Lock()
 	rt := s.rts[rec.ID]
 	s.mu.Unlock()
-	var v *virtual.Virtual
-	if rt != nil {
+	var v acctView
+	switch {
+	case rt != nil && rt.vex != nil:
 		v = rt.vex
-	} else if v, err = s.offlineVault(rec, spec); err != nil {
-		return Summary{}, nil, nil, spec, err
+	case rt != nil:
+		v = rt.live
+	case spec.IsReal():
+		lv, err := s.offlineLive(rec, spec)
+		if err != nil {
+			return Summary{}, nil, nil, spec, err
+		}
+		v = lv
+	default:
+		vv, err := s.offlineVault(rec, spec)
+		if err != nil {
+			return Summary{}, nil, nil, spec, err
+		}
+		v = vv
 	}
 	acc, st := v.Account(), v.Stats()
 	pts, _ := s.d.Store.BotEquity(rec.ID, 5000)
 	sum := Summary{
-		ID: rec.ID, Name: rec.Name, StrategyType: rec.StrategyType, Symbol: rec.Symbol, Running: rt != nil, CreatedAt: rec.CreatedAt,
+		ID: rec.ID, Name: rec.Name, StrategyType: rec.StrategyType, Symbol: rec.Symbol, AccountID: spec.AccountID, AccountName: s.accountName(spec.AccountID), Running: rt != nil, CreatedAt: rec.CreatedAt,
 		Asset: acc.Asset, Principal: acc.Principal, Equity: acc.Equity, CapacityEquity: acc.CapacityEquity,
 		Unrealized: acc.Unrealized, UsedMargin: acc.UsedMargin, MarginShare: acc.MarginShare, Fees: acc.Fees, Funding: acc.Funding,
 		Banked: acc.Banked, MaxDrawdownPct: maxDrawdownPct(pts, acc.Principal),
