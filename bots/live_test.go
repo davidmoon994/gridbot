@@ -450,25 +450,32 @@ func TestPanicInOneBotDoesNotAffectOthers(t *testing.T) {
 	if err := r.svc.Step(idBad); err != nil { // 内部 panic 被 safeStep 接住，不会传出来
 		t.Fatalf("Step 本身不应出错: %v", err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for r.svc.IsRunning(idBad) && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if r.svc.IsRunning(idBad) {
-		t.Fatalf("出错的机器人应被自动停止")
-	}
-	if rec, _ := r.st.GetBot(idBad); rec.Enabled {
-		t.Errorf("出错的机器人应被标记为未启用，避免重启后反复崩溃")
-	}
-	evs, _ := r.st.RecentBotEvents(idBad, 20)
-	found := false
-	for _, e := range evs {
-		if e.Type == "error" && strings.Contains(e.Message, "不影响其它机器人") {
-			found = true
+	// 停止是异步的：Stop 先把机器人从运行表里摘掉（IsRunning 立刻变 false），
+	// 然后才撤单、写库、标记“未启用”、写事件日志。慢磁盘上这些写库要几百毫秒，
+	// 所以必须等到最终状态再断言，不能一看到“不在运行”就去读数据库。
+	state := func() (stopped, disabled, logged bool) {
+		stopped = !r.svc.IsRunning(idBad)
+		if rec, _ := r.st.GetBot(idBad); rec != nil {
+			disabled = !rec.Enabled
 		}
+		evs, _ := r.st.RecentBotEvents(idBad, 20)
+		for _, e := range evs {
+			if e.Type == "error" && strings.Contains(e.Message, "不影响其它机器人") {
+				logged = true
+			}
+		}
+		return
 	}
-	if !found {
-		t.Errorf("出错的机器人事件日志里应有故障隔离记录: %+v", evs)
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		stopped, disabled, logged := state()
+		if stopped && disabled && logged {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("20 秒内出错的机器人没有收尾: 已停止=%v 已标记未启用=%v 有故障隔离日志=%v", stopped, disabled, logged)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	// 其它机器人完全不受影响，仍能继续推进
 	for _, id := range []string{idOK, idV} {
