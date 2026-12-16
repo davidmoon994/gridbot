@@ -195,3 +195,14 @@ func (s *Service) registerAccountRoutes(mux *http.ServeMux) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 }
+
+// exchangeName 返回账号所在交易所的显示名；没有账号时是默认交易所。
+func (s *Service) exchangeName(accountID string) string {
+	if accountID == "" {
+		return supportedExchanges[defaultExchange]
+	}
+	if a, _ := s.d.Store.GetAccount(accountID); a != nil {
+		return supportedExchanges[a.ExchangeType]
+	}
+	return ""
+}

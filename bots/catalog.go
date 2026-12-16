@@ -29,7 +29,7 @@ func Catalog() []StrategyInfo {
 	return []StrategyInfo{
 		{
 			Type:  StrategyRotating,
-			Label: "轮换固定步长网格（新）",
+			Label: "轮换固定步长网格",
 			Description: "固定步长格线，每轮只开一个方向并始终保持 B 张基础入场单；成交后立刻挂止盈；" +
 				"本轮未止盈单数达到上限就换方向；纯利润达到目标落袋并把锚点重置到当前价；" +
 				"没有止损和驱逐，只有停机线（多空总保证金占金库净值的比例）。",
@@ -48,7 +48,7 @@ func Catalog() []StrategyInfo {
 		},
 		{
 			Type:        StrategyLegacy,
-			Label:       "EMA/ATR 动态网格（旧）",
+			Label:       "EMA/ATR 动态网格",
 			Description: "网格中心跟随 EMA 移动，间距按 ATR 动态调整，价格偏离过远时重新居中；带保证金止损。原样保留，行为不变。",
 			Params: []Param{
 				{Name: "mode", Label: "模式", Type: "select", Default: "neutral", Options: []string{"long_only", "neutral"}, Group: "基础"},

@@ -26,10 +26,11 @@ import (
 type Deps struct {
 	Store *store.Store
 	Hub   *marketdata.Hub
-	// Reader 返回只读行情通道（真实的币安适配器，用公开接口即可）。懒加载，只取一次。
-	Reader func() (virtual.MarketReader, error)
-	// StartFeed 为某个交易对运行行情源，阻塞直到 ctx 结束。默认连接币安公共 WebSocket。
-	StartFeed func(ctx context.Context, symbol string, hub *marketdata.Hub)
+	// Reader 返回某个交易所的只读行情通道（该交易所的适配器，用公开接口即可）。每个交易所只取一次。
+	// exchangeType 为 "binance_futures" 或 "okx"。
+	Reader func(exchangeType string) (virtual.MarketReader, error)
+	// StartFeed 为某个交易所的某个交易对运行行情源，阻塞直到 ctx 结束。默认连接该交易所的公共 WebSocket。
+	StartFeed func(ctx context.Context, exchangeType, symbol string, hub *marketdata.Hub)
 	// DataDir 存放每个旧策略机器人自己的数据库文件。
 	DataDir string
 	// AccountRules 读取真实账户的手续费率和维持保证金率（可选，需要在控制台配置了带 Key 的币安账户）。
@@ -52,10 +53,11 @@ type Deps struct {
 type Service struct {
 	d Deps
 
-	mu     sync.Mutex
-	rts    map[string]*runtime
-	feeds  map[string]*feedRef
-	reader virtual.MarketReader
+	mu      sync.Mutex
+	rts     map[string]*runtime
+	feeds   map[string]*feedRef
+	readers map[string]virtual.MarketReader // 每个交易所一个只读行情通道
+	hubs    map[string]*marketdata.Hub      // 每个交易所一个行情中心（默认交易所用 d.Hub）
 }
 
 type feedRef struct {
@@ -70,11 +72,13 @@ type logEntry struct {
 }
 
 type runtime struct {
-	id   string
-	spec Spec
-	vex  *virtual.Virtual // 虚拟金库（真实账号的机器人为 nil）
-	v    venue            // 机器人实际交易的场所：虚拟金库或真实账号
-	live *liveVenue       // 真实账号的场所（虚拟机器人为 nil）
+	id         string
+	spec       Spec
+	legacyLive *legacyLiveVenue // 旧策略的实盘场所（其它为 nil）
+	vex        *virtual.Virtual // 小金库（实盘机器人为 nil）
+	feedEx     string           // 小金库机器人订阅行情的交易所
+	v          venue            // 机器人实际交易的场所：虚拟金库或真实账号
+	live       *liveVenue       // 真实账号的场所（虚拟机器人为 nil）
 
 	eng      *rotating.Engine // 新策略
 	mgr      *manager.Manager // 旧策略（每个机器人一个 Manager，数据库也是各自独立的文件）
@@ -111,35 +115,74 @@ func New(d Deps) *Service {
 	}
 	if d.StartFeed == nil {
 		logf := d.Logf
-		d.StartFeed = func(ctx context.Context, symbol string, hub *marketdata.Hub) {
+		d.StartFeed = func(ctx context.Context, exchangeType, symbol string, hub *marketdata.Hub) {
+			if exchangeType == "okx" {
+				_ = (&marketdata.OKXFeed{Symbols: []string{symbol}, Hub: hub, Logf: logf}).Run(ctx)
+				return
+			}
 			_ = (&marketdata.BinanceFeed{Symbols: []string{symbol}, Hub: hub, Logf: logf}).Run(ctx)
 		}
 	}
 	if d.Hub == nil {
 		d.Hub = marketdata.NewHub()
 	}
-	return &Service{d: d, rts: map[string]*runtime{}, feeds: map[string]*feedRef{}}
+	return &Service{d: d, rts: map[string]*runtime{}, feeds: map[string]*feedRef{},
+		readers: map[string]virtual.MarketReader{}, hubs: map[string]*marketdata.Hub{}}
 }
 
-// Hub 返回行情中心（测试里用来直接发布事件）。
+// defaultExchange 是没有指定账号时（测试、历史数据）使用的交易所。
+const defaultExchange = "binance_futures"
+
+// Hub 返回默认交易所（币安）的行情中心（测试里用来直接发布事件）。
 func (s *Service) Hub() *marketdata.Hub { return s.d.Hub }
+
+// hubFor 返回某个交易所的行情中心。每个交易所一个，避免两个交易所的同名交易对（如 ETHUSDC）串行情。
+func (s *Service) hubFor(exchangeType string) *marketdata.Hub {
+	if exchangeType == "" || exchangeType == defaultExchange {
+		return s.d.Hub
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h, ok := s.hubs[exchangeType]
+	if !ok {
+		h = marketdata.NewHub()
+		s.hubs[exchangeType] = h
+	}
+	return h
+}
+
+// exchangeTypeOf 返回机器人所属账号的交易所类型；没有账号时用默认交易所。账号不存在要报错，
+// 不能悄悄改用别的交易所的行情。
+func (s *Service) exchangeTypeOf(spec Spec) (string, error) {
+	if spec.AccountID == "" {
+		return defaultExchange, nil
+	}
+	a, err := s.d.Store.GetAccount(spec.AccountID)
+	if err != nil {
+		return "", err
+	}
+	if a == nil {
+		return "", errors.New("机器人所属的账号不存在（可能已被解绑），请重新创建机器人或重新绑定账号")
+	}
+	return a.ExchangeType, nil
+}
 
 func (s *Service) now() time.Time { return s.d.Now() }
 
-func (s *Service) getReader() (virtual.MarketReader, error) {
+func (s *Service) getReader(exchangeType string) (virtual.MarketReader, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.reader != nil {
-		return s.reader, nil
+	if r, ok := s.readers[exchangeType]; ok {
+		return r, nil
 	}
 	if s.d.Reader == nil {
 		return nil, errors.New("bots: 未配置只读行情通道")
 	}
-	r, err := s.d.Reader()
+	r, err := s.d.Reader(exchangeType)
 	if err != nil {
 		return nil, err
 	}
-	s.reader = r
+	s.readers[exchangeType] = r
 	return r, nil
 }
 
@@ -151,6 +194,13 @@ func (s *Service) Create(spec Spec) (string, error) {
 	spec, err := spec.Normalize()
 	if err != nil {
 		return "", err
+	}
+	if spec.AccountID != "" { // 机器人必须属于一个已绑定的账号：创建时就拒绝不存在的账号，而不是等到启动才报错
+		if a, err := s.d.Store.GetAccount(spec.AccountID); err != nil {
+			return "", err
+		} else if a == nil {
+			return "", errors.New("所选的 API 账号不存在（可能已被解绑），请重新选择账号")
+		}
 	}
 	if spec, err = spec.Freeze(); err != nil { // 创建时冻结参数，之后改默认值不影响这个机器人
 		return "", err
@@ -167,8 +217,12 @@ func (s *Service) Create(spec Spec) (string, error) {
 		return "", err
 	}
 	created := fmt.Sprintf("创建机器人：%s，策略 %s，金库 %.2f %s", spec.Name, spec.StrategyType, spec.Vault.Principal, spec.QuoteAsset)
-	if spec.IsReal() {
-		created = fmt.Sprintf("创建机器人：%s，策略 %s，运行账号「%s」，分配资金 %.2f %s", spec.Name, spec.StrategyType, s.accountName(spec.AccountID), spec.Vault.Principal, spec.QuoteAsset)
+	if spec.AccountID != "" {
+		kind, money := "小金库（虚拟资金）", "金库本金"
+		if spec.IsReal() {
+			kind, money = "实盘（真实资金）", "分配资金"
+		}
+		created = fmt.Sprintf("创建机器人：%s，策略 %s，账号「%s」，%s，%s %.2f %s", spec.Name, spec.StrategyType, s.accountName(spec.AccountID), kind, money, spec.Vault.Principal, spec.QuoteAsset)
 	}
 	_ = s.d.Store.LogBotEvent(id, "created", created, s.now())
 	if note != "" {
@@ -179,7 +233,7 @@ func (s *Service) Create(spec Spec) (string, error) {
 
 // fillFromAccount 用真实账户的费率和维持保证金率补全没有明确填写的模拟参数。返回一条说明（可为空）。
 func (s *Service) fillFromAccount(spec *Spec) string {
-	if (spec.IsReal() && s.d.BuildAccount == nil) || (!spec.IsReal() && s.d.AccountRules == nil) ||
+	if (spec.AccountID != "" && s.d.BuildAccount == nil) || (spec.AccountID == "" && s.d.AccountRules == nil) ||
 		(spec.Sim.MakerFee != nil && spec.Sim.TakerFee != nil && spec.Sim.MaintMarginRate > 0) {
 		return ""
 	}
@@ -277,7 +331,11 @@ func (s *Service) Start(id string) error {
 	if spec.IsReal() {
 		return s.startReal(id, rec, spec)
 	}
-	reader, err := s.getReader()
+	exType, err := s.exchangeTypeOf(spec)
+	if err != nil {
+		return err
+	}
+	reader, err := s.getReader(exType)
 	if err != nil {
 		return fmt.Errorf("无法获取行情通道: %w", err)
 	}
@@ -295,12 +353,13 @@ func (s *Service) Start(id string) error {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	rt.cancel = cancel
-	rt.unsub = s.d.Hub.Subscribe(spec.Symbol, rt.vex.Handle)
-	s.acquireFeed(spec.Symbol)
+	rt.feedEx = exType
+	rt.unsub = s.hubFor(exType).Subscribe(spec.Symbol, rt.vex.Handle)
+	s.acquireFeed(exType, spec.Symbol)
 	fail := func(err error) error {
 		rt.unsub()
 		cancel()
-		s.releaseFeed(spec.Symbol)
+		s.releaseFeed(exType, spec.Symbol)
 		if rt.legacySt != nil {
 			rt.legacySt.Close()
 		}
@@ -389,14 +448,14 @@ func (s *Service) stop(id string, markDisabled bool) error {
 	}
 	rt.cancel()
 	<-rt.done
-	if rt.unsub != nil { // 真实账号的机器人不订阅行情
+	if rt.unsub != nil { // 实盘机器人不订阅行情
 		rt.unsub()
-		s.releaseFeed(rt.spec.Symbol)
+		s.releaseFeed(rt.feedEx, rt.spec.Symbol)
 	}
-	s.stopReal(rt) // 真实账号：只撤入场单，持仓和止盈单保留
-	if rt.mgr != nil {
+	if rt.mgr != nil { // 旧策略：先停掉引擎，再撤单，否则引擎会把刚撤的单又挂回去
 		rt.mgr.StopGrid(rt.spec.Symbol)
 	}
+	s.stopReal(rt) // 实盘：只撤入场单，持仓和止盈单保留
 	s.persist(rt)
 	if markDisabled {
 		rt.enqueueLog("stopped", "机器人已停止（金库与持仓状态已保存）", s.now())
@@ -446,10 +505,14 @@ func (s *Service) RestoreEnabled() {
 
 // ---- 行情源引用计数 ----
 
-func (s *Service) acquireFeed(symbol string) {
+func feedKey(exchangeType, symbol string) string { return exchangeType + "|" + symbol }
+
+func (s *Service) acquireFeed(exchangeType, symbol string) {
+	hub := s.hubFor(exchangeType) // 先取（内部会加锁），再加锁登记
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if f, ok := s.feeds[symbol]; ok {
+	key := feedKey(exchangeType, symbol)
+	if f, ok := s.feeds[key]; ok {
 		f.count++
 		return
 	}
@@ -459,8 +522,14 @@ func (s *Service) acquireFeed(symbol string) {
 		if err := os.MkdirAll(s.d.RecordDir, 0o755); err != nil {
 			s.d.Logf("无法创建行情录制目录 %s: %v", s.d.RecordDir, err)
 		} else {
-			path := filepath.Join(s.d.RecordDir, fmt.Sprintf("%s-%s.jsonl.gz", symbol, s.now().UTC().Format("20060102-150405")))
-			if rec, err := marketdata.NewSymbolRecorder(s.d.Hub, symbol, path); err != nil {
+			// 默认交易所（币安）沿用原来的文件名 {交易对}-{时间}.jsonl.gz，保证旧录制文件和回放工具照常可用；
+			// 其它交易所加上交易所前缀，避免两个交易所的同名交易对录制到同一个文件。
+			name := symbol
+			if exchangeType != "" && exchangeType != defaultExchange {
+				name = exchangeType + "-" + symbol
+			}
+			path := filepath.Join(s.d.RecordDir, fmt.Sprintf("%s-%s.jsonl.gz", name, s.now().UTC().Format("20060102-150405")))
+			if rec, err := marketdata.NewSymbolRecorder(hub, symbol, path); err != nil {
 				s.d.Logf("无法开始录制行情 %s: %v", path, err)
 			} else {
 				ref.rec = rec
@@ -468,14 +537,14 @@ func (s *Service) acquireFeed(symbol string) {
 			}
 		}
 	}
-	s.feeds[symbol] = ref
-	go s.d.StartFeed(ctx, symbol, s.d.Hub)
+	s.feeds[key] = ref
+	go s.d.StartFeed(ctx, exchangeType, symbol, hub)
 }
 
-func (s *Service) releaseFeed(symbol string) {
+func (s *Service) releaseFeed(exchangeType, symbol string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	f, ok := s.feeds[symbol]
+	f, ok := s.feeds[feedKey(exchangeType, symbol)]
 	if !ok {
 		return
 	}
@@ -487,7 +556,7 @@ func (s *Service) releaseFeed(symbol string) {
 				s.d.Logf("关闭行情录制文件失败: %v", err)
 			}
 		}
-		delete(s.feeds, symbol)
+		delete(s.feeds, feedKey(exchangeType, symbol))
 	}
 }
 

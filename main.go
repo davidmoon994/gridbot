@@ -13,10 +13,7 @@
 package main
 
 import (
-	"context"
-	"encoding/json"
 	"flag"
-	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -24,19 +21,14 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
 
 	"gridbot/auth"
 	"gridbot/bots"
 	"gridbot/config"
-	"gridbot/exchange"
 	"gridbot/exchange/virtual"
 	"gridbot/exfactory"
-	"gridbot/manager"
-	"gridbot/risk"
 	"gridbot/server"
 	"gridbot/store"
-	"gridbot/strategy"
 )
 
 func main() {
@@ -55,36 +47,21 @@ func main() {
 	defer st.Close()
 
 	authMgr := auth.New(st)
-	riskEngine := risk.NewEngine(risk.DefaultLimits())
-	mgr := manager.New(riskEngine, st)
+	srv := server.New(authMgr)
 
-	startupExchange(mgr, st, cfg)
-
-	// 从数据库恢复此前保存的网格配置（重启后自动续跑）
-	restoreGrids(mgr, st, time.Duration(cfg.TickIntervalSec)*time.Second)
-
-	srv := server.New(mgr, authMgr)
-
-	// 虚拟金库机器人：策略 + 虚拟交易所 + 金库，用币安实时行情（公共接口，不需要 API Key）驱动，
-	// 订单永远不会发到真实交易所。与上面的实盘/测试网网格互不影响。
+	// 机器人：每个机器人属于一个已绑定的交易所账号（币安/OKX API），资金类型二选一：
+	//   小金库 = 虚拟资金，用该账号所在交易所的真实行情、该账号的真实费率和交易规则，订单不会发到交易所；
+	//   实盘   = 用该账号的 API 真实下单。
+	// 账号凭证保存在数据库的 trading_accounts 表里，在控制台里绑定/解绑。
 	botSvc := bots.New(bots.Deps{
 		Store:     st,
 		DataDir:   filepath.Dir(cfg.DBPath),
 		RecordDir: cfg.MarketRecordDir,
 		Logf:      log.Printf,
-		// 读取真实账户的费率和维持保证金率：只在控制台里配置了带 Key 的币安账户时可用；否则用默认值。
-		AccountRules: func(ctx context.Context, symbol string) (*exchange.AccountRules, error) {
-			p, ok := mgr.RawExchange().(exchange.AccountRulesProvider)
-			if !ok {
-				return nil, fmt.Errorf("当前没有配置带 API Key 的币安账户")
-			}
-			return p.GetAccountRules(ctx, symbol)
+		Reader: func(exchangeType string) (virtual.MarketReader, error) {
+			// 只读行情通道：不带 Key 的适配器，只会调用公开的行情/规则接口。
+			return exfactory.PublicReader(exchangeType)
 		},
-		Reader: func() (virtual.MarketReader, error) {
-			// 只读行情通道：不带 Key 的币安合约适配器，只会调用公开的行情/规则接口。
-			return exchange.NewBinanceFuturesExchange("", "", false), nil
-		},
-		// 真实账号的机器人：账号（币安/OKX 实盘 API）保存在 trading_accounts 表里，现场构造适配器。
 		BuildAccount: exfactory.BuildAccount,
 	})
 	srv.AttachBots(botSvc.Handler())
@@ -101,7 +78,6 @@ func main() {
 	if hasAccount, _ := authMgr.HasAccount(); !hasAccount {
 		log.Printf("尚未创建管理账户，首次访问会自动跳转到初始化页面 /setup.html")
 	}
-	log.Printf("当前交易所: %s", mgr.ExchangeID())
 
 	useTLS := cfg.TLSCertFile != "" && cfg.TLSKeyFile != ""
 	warnIfExposedWithoutTLS(cfg.ListenAddr, useTLS)
@@ -150,61 +126,4 @@ func warnIfExposedWithoutTLS(listenAddr string, useTLS bool) {
 	log.Printf("⚠️  如果只在本机使用，请把 listen_addr 改回 \"127.0.0.1:端口\"；")
 	log.Printf("⚠️  如果确实需要让局域网/公网访问，请在配置文件中设置 tls_cert_file/tls_key_file 启用 HTTPS。")
 	log.Printf("=====================================================================")
-}
-
-// startupExchange 决定进程启动时用哪个交易所：
-//  1. 如果数据库里记录了"当前生效交易所"且对应凭证还在，就用它重新连接；
-//  2. 否则退化为配置文件里的模拟盘（paper）默认设置。
-//
-// 之后运行期间可以随时通过 Web 控制台绑定/解绑/切换，不需要重启进程。
-func startupExchange(mgr *manager.Manager, st *store.Store, cfg config.AppConfig) {
-	activeType, activeTestnet, err := st.GetActiveExchange()
-	if err != nil {
-		log.Printf("读取当前生效交易所失败: %v", err)
-	}
-	if activeType != "" && activeType != "paper" {
-		cred, err := st.GetCredential(activeType, activeTestnet)
-		if err != nil {
-			log.Printf("读取交易所凭证失败: %v", err)
-		}
-		if cred != nil {
-			ex, err := exfactory.Build(*cred)
-			if err != nil {
-				log.Printf("恢复交易所 %s 连接失败，退回模拟盘: %v", activeType, err)
-			} else {
-				mgr.SetExchange(ex, activeType, activeTestnet, cred.QuoteAsset)
-				return
-			}
-		}
-	}
-
-	// 退化为模拟盘
-	paperEx := exchange.NewPaperExchange(cfg.Exchange.PaperInitialPrices, cfg.Exchange.QuoteAsset, cfg.Exchange.PaperInitialBalance)
-	paperEx.StartAutoTick(2 * time.Second)
-	mgr.SetExchange(paperEx, "paper", false, cfg.Exchange.QuoteAsset)
-}
-
-func restoreGrids(mgr *manager.Manager, st *store.Store, defaultInterval time.Duration) {
-	// 简化实现：真实项目建议在 store 中记录每个 symbol 的 tick_interval 一并恢复。
-	// 这里默认按配置的全局 TickIntervalSec 恢复所有先前启用的网格。
-	configs, enabled, err := st.LoadGridConfigs()
-	if err != nil {
-		log.Printf("恢复网格配置失败: %v", err)
-		return
-	}
-	for symbol, raw := range configs {
-		if !enabled[symbol] {
-			continue
-		}
-		var cfg strategy.Config
-		if err := json.Unmarshal(raw, &cfg); err != nil {
-			log.Printf("解析网格配置失败 symbol=%s: %v", symbol, err)
-			continue
-		}
-		if _, err := mgr.StartGrid(cfg, defaultInterval); err != nil {
-			log.Printf("恢复网格失败 symbol=%s: %v", symbol, err)
-			continue
-		}
-		log.Printf("已恢复网格: %s", symbol)
-	}
 }

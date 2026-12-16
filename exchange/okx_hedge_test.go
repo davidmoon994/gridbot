@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"gridbot/marketdata"
 )
 
 // 用假的 OKX 服务器验证：持仓模式、资金费率、手续费率三个能力的请求路径、签名头和解析。
@@ -71,5 +73,15 @@ func TestOKXHedgeFundingAndFeeRules(t *testing.T) {
 	}
 	if _, err := NewOKXSpotExchange("k", "s", "p", false).GetFundingRate(ctx, "ETHUSDC"); err == nil {
 		t.Errorf("现货没有资金费率，应报错")
+	}
+}
+
+// 行情源（marketdata）和交易适配器必须对同一个交易对订阅/下单同一个合约。
+func TestOKXInstIDMatchesMarketData(t *testing.T) {
+	o := NewOKXExchange("k", "s", "p", false)
+	for _, sym := range []string{"ETHUSDC", "SOLUSDT", "btcusd", "BNBBUSD", "ODD"} {
+		if a, b := o.instId(sym), marketdata.OKXInstID(sym); a != b {
+			t.Errorf("%s: 适配器=%s 行情源=%s", sym, a, b)
+		}
 	}
 }

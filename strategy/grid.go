@@ -1104,7 +1104,13 @@ func (e *Engine) recenter(ctx context.Context, ex exchange.Exchange, currentPric
 // 靠 ClientOrderID 前缀识别：买单 "<SYMBOL>-B-"、Neutral 模式的开空卖单 "<SYMBOL>-S-"。
 // 止盈单是 "<SYMBOL>-TP-"，不在此列。
 func (e *Engine) isOurEntryOrder(clientID string) bool {
-	return strings.HasPrefix(clientID, e.cfg.Symbol+"-B-") || strings.HasPrefix(clientID, e.cfg.Symbol+"-S-")
+	return IsEntryClientID(e.cfg.Symbol, clientID)
+}
+
+// IsEntryClientID 判断一个订单号是不是旧策略为 symbol 挂的“基础（建仓）单”。
+// 外部（机器人停止时只撤入场单）也用它，保证和引擎自己的判断完全一致。
+func IsEntryClientID(symbol, clientID string) bool {
+	return strings.HasPrefix(clientID, symbol+"-B-") || strings.HasPrefix(clientID, symbol+"-S-")
 }
 
 func (e *Engine) isOurExitOrder(clientID string) bool {

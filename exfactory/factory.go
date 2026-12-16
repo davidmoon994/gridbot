@@ -54,6 +54,19 @@ func BuildAccount(a store.TradingAccount) (exchange.Exchange, error) {
 	}
 }
 
+// PublicReader 返回某个交易所的只读行情通道：不带任何 Key 的适配器，只会调用公开的行情/规则接口。
+// 小金库机器人用它读取交易对规则和 K 线，不会也不能下单。
+func PublicReader(exchangeType string) (exchange.Exchange, error) {
+	switch exchangeType {
+	case "", "binance_futures":
+		return exchange.NewBinanceFuturesExchange("", "", false), nil
+	case "okx":
+		return exchange.NewOKXExchange("", "", "", false), nil
+	default:
+		return nil, fmt.Errorf("不支持的交易所类型: %s", exchangeType)
+	}
+}
+
 // IsSupported 判断某个交易所类型字符串是否受支持
 func IsSupported(exchangeType string) bool {
 	for _, t := range SupportedExchangeTypes {

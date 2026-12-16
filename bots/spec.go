@@ -57,10 +57,15 @@ type Spec struct {
 	Sim             SimSpec         `json:"sim"`
 	TickIntervalSec int             `json:"tick_interval_sec"` // 策略周期，默认 2 秒
 
-	// AccountID 是机器人运行的真实交易所账号（在控制台里绑定的币安/OKX 实盘 API）。
-	// 为空 = 虚拟金库（纸面交易）。绑定了账号时，机器人会用真钱下单，Vault.Principal 的含义是“分配资金上限”。
+	// AccountID 是机器人所属的交易所账号（在控制台里绑定的币安/OKX API）。
+	// 机器人先选账号、再选资金类型（RunMode）：
+	//   - 小金库（vault）：虚拟资金，但用这个账号所在交易所的真实行情，以及这个账号的手续费率和交易规则；
+	//   - 实盘（live）：用这个账号的 API 真实下单，Vault.Principal 的含义是“分配资金上限”。
+	// 为空只用于测试和历史数据：用币安公共行情的小金库。
 	AccountID string `json:"account_id"`
-	// ConfirmedLive 创建真实账号的机器人时必须为 true，是防止误操作的最后一道确认。
+	// RunMode 是资金类型：vault（小金库，虚拟资金，默认）| live（实盘，真实资金）。
+	RunMode string `json:"run_mode"`
+	// ConfirmedLive 创建实盘机器人时必须为 true，是防止误操作的最后一道确认。
 	ConfirmedLive bool `json:"confirmed_live"`
 	// ParamsFrozen 为 true 表示 Params 已经包含全部参数（含默认值），不会再套用代码里的默认值。
 	// 创建时冻结：以后优化代码、修改默认值、新增参数，都不会改变这个机器人的行为。
@@ -68,8 +73,14 @@ type Spec struct {
 	ParamsFrozen bool `json:"params_frozen"`
 }
 
-// IsReal 报告机器人是否跑在真实交易所账号上。
-func (s Spec) IsReal() bool { return s.AccountID != "" }
+// 资金类型。
+const (
+	RunVault = "vault" // 小金库：虚拟资金
+	RunLive  = "live"  // 实盘：真实资金
+)
+
+// IsReal 报告机器人是否用真实资金下单（实盘）。小金库机器人即使选了账号也不下真实订单。
+func (s Spec) IsReal() bool { return s.RunMode == RunLive }
 
 // QuoteAssetOf 按交易对后缀推断计价币种。
 func QuoteAssetOf(symbol string) string {
@@ -106,9 +117,16 @@ func (s Spec) Normalize() (Spec, error) {
 	default:
 		return s, fmt.Errorf("未知的策略类型 %q", s.StrategyType)
 	}
+	switch s.RunMode {
+	case "":
+		s.RunMode = RunVault
+	case RunVault, RunLive:
+	default:
+		return s, fmt.Errorf("未知的资金类型 %q（可选 vault 小金库 / live 实盘）", s.RunMode)
+	}
 	if s.IsReal() {
-		if s.StrategyType != StrategyRotating {
-			return s, errors.New("真实账号目前只支持新策略（轮换固定步长网格）；旧策略只能在虚拟金库里运行")
+		if s.AccountID == "" {
+			return s, errors.New("实盘机器人必须选择一个已绑定的 API 账号")
 		}
 		if !s.ConfirmedLive {
 			return s, errors.New("机器人会用真实资金下单，必须勾选确认后才能创建")

@@ -8,27 +8,53 @@ import (
 )
 
 func TestAttachBotsMountsRoutesAndPageIsEmbedded(t *testing.T) {
-	s := New(nil, nil)
+	s := New(nil)
 	s.AttachBots(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Path", r.URL.Path)
 		w.WriteHeader(http.StatusOK)
 	}))
-	for _, p := range []string{"/api/bots", "/api/bots/strategies", "/api/bots/bot-1/events"} {
+	// 机器人处理器负责的所有接口前缀都必须被转发（漏掉任何一个，页面上对应功能就会 404）
+	for _, c := range []struct{ method, path string }{
+		{"GET", "/api/bots"}, {"POST", "/api/bots"}, {"GET", "/api/bots/strategies"}, {"GET", "/api/bots/bot-1/events"},
+		{"GET", "/api/bots/account-rules"}, {"DELETE", "/api/bots/bot-1"},
+		{"GET", "/api/accounts"}, {"POST", "/api/accounts"}, {"DELETE", "/api/accounts/acc-1"},
+	} {
 		rec := httptest.NewRecorder()
-		s.mux.ServeHTTP(rec, httptest.NewRequest("GET", p, nil))
-		if rec.Code != http.StatusOK || rec.Header().Get("X-Path") != p {
-			t.Errorf("%s 应转发给机器人处理器: %d %q", p, rec.Code, rec.Header().Get("X-Path"))
+		s.mux.ServeHTTP(rec, httptest.NewRequest(c.method, c.path, nil))
+		if rec.Code != http.StatusOK || rec.Header().Get("X-Path") != c.path {
+			t.Errorf("%s %s 应转发给机器人处理器: %d %q", c.method, c.path, rec.Code, rec.Header().Get("X-Path"))
 		}
 	}
-	b, err := webrootEmbed.ReadFile("webroot/bots.html")
-	if err != nil || !strings.Contains(string(b), "/api/bots/strategies") {
-		t.Fatalf("bots.html 应已内嵌: %v", err)
+	// 首页就是机器人页面，并且已经内嵌
+	b, err := webrootEmbed.ReadFile("webroot/index.html")
+	if err != nil || !strings.Contains(string(b), "/api/bots/strategies") || !strings.Contains(string(b), "/api/accounts") {
+		t.Fatalf("首页应是机器人页面并已内嵌: %v", err)
 	}
-	if idx, _ := webrootEmbed.ReadFile("webroot/index.html"); !strings.Contains(string(idx), "/bots.html") {
-		t.Errorf("首页应有指向虚拟机器人页面的链接")
+	// 旧的移动网格页（实盘/测试网）已经下线：页面里不应再有它的入口和接口
+	for _, gone := range []string{"/api/grids", "/api/exchanges", "测试网"} {
+		if strings.Contains(string(b), gone) {
+			t.Errorf("首页不应再包含旧页面的内容 %q", gone)
+		}
 	}
-	// 页面和 API 都应受登录保护：没有账户管理器时无法判断，只确认 API 路径判定。
-	if !isAPIPath("/api/bots/x") || isPublicPath("/api/bots") {
-		t.Errorf("/api/bots 应被视为需要登录的 API 路径")
+	if _, err := webrootEmbed.ReadFile("webroot/bots.html"); err == nil {
+		t.Errorf("bots.html 已并入首页，不应再单独存在")
+	}
+	// 旧地址自动跳转到首页
+	rec := httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, httptest.NewRequest("GET", "/bots.html", nil))
+	if rec.Code != http.StatusMovedPermanently || rec.Header().Get("Location") != "/" {
+		t.Errorf("/bots.html 应永久跳转到首页: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	// 旧接口都已删除
+	for _, p := range []string{"/api/grids", "/api/exchanges", "/api/status", "/api/ticker/ETHUSDC"} {
+		rec := httptest.NewRecorder()
+		s.mux.ServeHTTP(rec, httptest.NewRequest("GET", p, nil))
+		if rec.Code == http.StatusOK && !strings.Contains(rec.Body.String(), "<") {
+			t.Errorf("旧接口 %s 应已删除", p)
+		}
+	}
+	// 页面和 API 都应受登录保护
+	if !isAPIPath("/api/bots/x") || isPublicPath("/api/bots") || isPublicPath("/api/accounts") {
+		t.Errorf("/api/bots 和 /api/accounts 应被视为需要登录的 API 路径")
 	}
 }

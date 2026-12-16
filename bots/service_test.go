@@ -41,19 +41,21 @@ func (stubReader) GetSymbolInfo(ctx context.Context, s string) (*exchange.Symbol
 }
 
 type feedLog struct {
-	mu      sync.Mutex
-	started map[string]int
-	stopped map[string]int
-	running map[string]int
+	mu       sync.Mutex
+	started  map[string]int
+	stopped  map[string]int
+	running  map[string]int
+	byExFeed map[string]int // "交易所|交易对" → 启动次数
 }
 
 func newFeedLog() *feedLog {
-	return &feedLog{started: map[string]int{}, stopped: map[string]int{}, running: map[string]int{}}
+	return &feedLog{started: map[string]int{}, stopped: map[string]int{}, running: map[string]int{}, byExFeed: map[string]int{}}
 }
 
-func (f *feedLog) start(ctx context.Context, symbol string, hub *marketdata.Hub) {
+func (f *feedLog) start(ctx context.Context, exchangeType, symbol string, hub *marketdata.Hub) {
 	f.mu.Lock()
 	f.started[symbol]++
+	f.byExFeed[exchangeType+"|"+symbol]++
 	f.running[symbol]++
 	f.mu.Unlock()
 	<-ctx.Done()
@@ -110,7 +112,7 @@ func newRig(t *testing.T) *rig {
 func (r *rig) newService() *Service {
 	return New(Deps{
 		Store: r.st, Hub: marketdata.NewHub(), DataDir: r.dir, Tick: -1,
-		Reader:    func() (virtual.MarketReader, error) { return stubReader{}, nil },
+		Reader:    func(exchangeType string) (virtual.MarketReader, error) { return stubReader{}, nil },
 		StartFeed: r.feeds.start,
 		BuildAccount: func(a store.TradingAccount) (exchange.Exchange, error) {
 			if f, ok := r.fakes[a.APIKey]; ok {
@@ -123,10 +125,12 @@ func (r *rig) newService() *Service {
 	})
 }
 
-func (r *rig) price(p float64) {
+func (r *rig) price(p float64) { r.priceOn(r.svc.Hub(), p) }
+
+// priceOn 往指定交易所的行情中心发布一个价格（默认交易所的是 svc.Hub()）。
+func (r *rig) priceOn(hub *marketdata.Hub, p float64) {
 	r.clock = r.clock.Add(time.Second)
 	bid := math.Floor(p*10) / 10
-	hub := r.svc.Hub()
 	hub.Publish(marketdata.Event{Kind: marketdata.KindBook, Symbol: "ETHUSDC", Time: r.clock, Bid: bid, Ask: bid + 0.1, BidQty: 5, AskQty: 5})
 	hub.Publish(marketdata.Event{Kind: marketdata.KindTrade, Symbol: "ETHUSDC", Time: r.clock, Price: p, Qty: 0.5})
 }

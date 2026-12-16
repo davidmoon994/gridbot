@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,7 +15,10 @@ import (
 
 	"gridbot/exchange"
 	"gridbot/exchange/virtual"
+	"gridbot/manager"
+	"gridbot/risk"
 	"gridbot/store"
+	"gridbot/strategy"
 	"gridbot/strategy/rotating"
 )
 
@@ -233,7 +238,7 @@ func (s *Service) checkNoConflict(id string, spec Spec) error {
 			continue
 		}
 		o, err := s.loadSpec(r)
-		if err != nil || o.AccountID != spec.AccountID || o.Symbol != spec.Symbol {
+		if err != nil || !o.IsReal() || o.AccountID != spec.AccountID || o.Symbol != spec.Symbol {
 			continue
 		}
 		if s.IsRunning(r.ID) || r.Enabled {
@@ -257,6 +262,9 @@ func (s *Service) startReal(id string, rec *store.BotRecord, spec Spec) error {
 	}
 	if err := s.checkNoConflict(id, spec); err != nil {
 		return err
+	}
+	if spec.StrategyType == StrategyLegacy {
+		return s.startLegacyLive(id, spec, ex, acct, setupCtx)
 	}
 	cfg, err := spec.RotatingConfig()
 	if err != nil {
@@ -320,6 +328,10 @@ func (s *Service) startReal(id string, rec *store.BotRecord, spec Spec) error {
 // stopReal 停止真实账号机器人时的收尾：只撤入场单，持仓和止盈单留在交易所。
 // 下次启动时引擎会对账并继续管理这些止盈单。
 func (s *Service) stopReal(rt *runtime) {
+	if rt.legacyLive != nil {
+		s.stopLegacyLive(rt)
+		return
+	}
 	if rt.live == nil || rt.eng == nil {
 		return
 	}
@@ -379,4 +391,132 @@ func (s *Service) rulesFor(ctx context.Context, accountID, symbol string) (*exch
 		return nil, errors.New("未配置可读取账户规则的币安账户")
 	}
 	return s.d.AccountRules(ctx, symbol)
+}
+
+// ---- 旧策略（EMA/ATR 网格）的实盘 ----
+
+// legacyLiveVenue 把真实交易所适配器包装成旧策略机器人的“场所”。
+// 账户视图用旧策略自己的台账快照（已实现盈亏、浮盈亏、持仓名义价值）拼出来，口径和小金库一致。
+type legacyLiveVenue struct {
+	exchange.Exchange
+	spec Spec
+	mgr  *manager.Manager
+}
+
+func (l *legacyLiveVenue) Account() virtual.AccountView {
+	acc := virtual.AccountView{Asset: l.spec.QuoteAsset, Principal: l.spec.Vault.Principal}
+	acc.Wallet, acc.Equity, acc.CapacityEquity, acc.Available = acc.Principal, acc.Principal, acc.Principal, acc.Principal
+	if l.mgr == nil {
+		return acc
+	}
+	snap, ok := l.mgr.Snapshot(context.Background(), l.spec.Symbol)
+	if !ok {
+		return acc
+	}
+	lev := l.spec.Vault.Leverage
+	if lev <= 0 {
+		lev = 1
+	}
+	used := snap.TotalPositionQuote / lev
+	acc.Wallet = acc.Principal + snap.RealizedPnL
+	acc.Unrealized = snap.UnrealizedPnL
+	acc.Equity = acc.Wallet + acc.Unrealized
+	acc.CapacityEquity = acc.Equity
+	acc.RealizedGross = snap.RealizedPnL
+	acc.UsedMargin = used
+	acc.Available = math.Max(0, acc.Equity-used)
+	if acc.Equity > 0 {
+		acc.MarginShare = used / acc.Equity
+	}
+	return acc
+}
+func (l *legacyLiveVenue) Stats() virtual.Stats  { return virtual.Stats{} }
+func (l *legacyLiveVenue) DrainFunding() float64 { return 0 }
+func (l *legacyLiveVenue) SetBanked(float64)     {}
+func (l *legacyLiveVenue) Liquidated() bool      { return false }
+
+var _ venue = (*legacyLiveVenue)(nil)
+
+// startLegacyLive 启动一个跑在真实账号上的旧策略机器人。
+// 旧策略靠订单号做精确匹配来管理自己的单，OKX 会清洗订单号（删掉 - 和 _），匹配不上会误判订单状态，
+// 对真钱不安全，所以旧策略的实盘只开放给币安合约账号；OKX 账号上请用新策略，或在小金库里用旧策略。
+func (s *Service) startLegacyLive(id string, spec Spec, ex exchange.Exchange, acct *store.TradingAccount, setupCtx context.Context) error {
+	if acct.ExchangeType != "binance_futures" {
+		return fmt.Errorf("旧策略的实盘目前只支持币安合约账号（它靠订单号精确匹配自己的单，OKX 会改写订单号，匹配不上，对真钱不安全）。"+
+			"账号「%s」是 %s：请改用新策略，或选择“小金库”用旧策略", acct.Name, supportedExchanges[acct.ExchangeType])
+	}
+	cfg, err := spec.LegacyConfig()
+	if err != nil {
+		return err
+	}
+	dbPath := s.legacyDBPath(id)
+	if _, statErr := os.Stat(dbPath); os.IsNotExist(statErr) { // 第一次启动：账号在这个交易对上必须是干净的，且余额够分配资金
+		if err := checkCleanSymbol(setupCtx, ex, spec.Symbol); err != nil {
+			return err
+		}
+		if err := checkBalance(setupCtx, ex, spec.QuoteAsset, spec.Vault.Principal); err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(s.d.DataDir, "bots"), 0o755); err != nil {
+		return err
+	}
+	rt := &runtime{id: id, spec: spec, alerts: map[string]bool{}, done: make(chan struct{})}
+	lv := &legacyLiveVenue{Exchange: ex, spec: spec}
+	rt.v, rt.legacyLive = lv, lv
+	if rt.legacySt, err = store.Open(dbPath); err != nil {
+		return fmt.Errorf("打开机器人数据库失败: %w", err)
+	}
+	rt.mgr = manager.New(risk.NewEngine(risk.DefaultLimits()), rt.legacySt)
+	lv.mgr = rt.mgr
+	rt.mgr.SetExchange(ex, acct.ExchangeType, false, spec.QuoteAsset)
+	interval := time.Duration(spec.TickIntervalSec) * time.Second
+	if _, err := rt.mgr.StartGrid(cfg, interval); err != nil {
+		rt.legacySt.Close()
+		return fmt.Errorf("启动旧策略失败: %w", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	rt.cancel = cancel
+	rt.enqueueLog("started", fmt.Sprintf("机器人已启动（%s 账号「%s」，实盘，旧策略）", supportedExchanges[acct.ExchangeType], acct.Name), s.now())
+	s.mu.Lock()
+	s.rts[id] = rt
+	s.mu.Unlock()
+	_ = s.d.Store.SetBotEnabled(id, true)
+	s.flushLogs(rt)
+	if s.d.Tick >= 0 {
+		if s.d.Tick > 0 {
+			interval = s.d.Tick
+		}
+		go s.loop(ctx, rt, interval)
+	} else {
+		close(rt.done)
+	}
+	return nil
+}
+
+// stopLegacyLive 旧策略实盘机器人停止时：引擎已经停掉，这里只撤入场单，持仓和止盈单保留在交易所。
+func (s *Service) stopLegacyLive(rt *runtime) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	oo, err := rt.legacyLive.GetOpenOrders(ctx, rt.spec.Symbol)
+	if err != nil {
+		rt.enqueueLog("error", "停止时读取挂单失败，入场单可能还在交易所，请到交易所确认: "+err.Error(), s.now())
+		return
+	}
+	n, failed := 0, 0
+	for _, o := range oo {
+		if !strategy.IsEntryClientID(rt.spec.Symbol, o.ClientOrderID) {
+			continue
+		}
+		if err := rt.legacyLive.CancelOrder(ctx, rt.spec.Symbol, o.ExchangeOrderID); err != nil {
+			failed++
+		} else {
+			n++
+		}
+	}
+	msg := fmt.Sprintf("已撤销 %d 张入场单；持仓和止盈单保留在交易所", n)
+	if failed > 0 {
+		msg += fmt.Sprintf("（另有 %d 张撤销失败，请到交易所确认）", failed)
+	}
+	rt.enqueueLog("info", msg, s.now())
 }

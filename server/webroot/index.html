@@ -3,613 +3,495 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>移动网格 · GridBot 控制台</title>
+<title>机器人 · GridBot 控制台</title>
 <style>
   :root{
-    --bg: #0b0e14;
-    --panel: #131722;
-    --panel-2: #171c29;
-    --border: #232a3a;
-    --text: #e6e9ef;
-    --muted: #838ba0;
-    --amber: #e8a33d;
-    --amber-dim: #7a5c28;
-    --long: #3ddc97;
-    --short: #ff6b6b;
-    --mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
-    --sans: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --bg:#0b0e14; --panel:#131722; --panel-2:#171c29; --border:#232a3a; --text:#e6e9ef; --muted:#838ba0;
+    --amber:#e8a33d; --amber-dim:#7a5c28; --long:#3ddc97; --short:#ff6b6b; --blue:#5b9cf5;
+    --mono:"SF Mono","JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;
+    --sans:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
   }
   *{ box-sizing:border-box; }
-  body{
-    margin:0; background:var(--bg); color:var(--text);
-    font-family:var(--sans); font-size:14px;
-    background-image:
-      linear-gradient(var(--border) 1px, transparent 1px),
-      linear-gradient(90deg, var(--border) 1px, transparent 1px);
-    background-size: 28px 28px;
-    background-attachment: fixed;
-  }
-  header{
-    display:flex; align-items:center; gap:14px;
-    padding:14px 22px; border-bottom:1px solid var(--border);
-    background: rgba(11,14,20,0.9); backdrop-filter: blur(6px);
-    position: sticky; top:0; z-index:10;
-  }
-  .brand{ display:flex; align-items:center; gap:10px; font-weight:700; letter-spacing:0.3px; }
-  .brand .mark{
-    width:22px; height:22px; border-radius:4px;
-    background:
-      linear-gradient(var(--amber) 1px, transparent 1px) 0 0/8px 8px,
-      linear-gradient(90deg, var(--amber) 1px, transparent 1px) 0 0/8px 8px,
-      var(--panel-2);
-    border:1px solid var(--amber-dim);
-  }
+  body{ margin:0; background:var(--bg); color:var(--text); font-family:var(--sans); font-size:14px; }
+  header{ display:flex; align-items:center; gap:14px; padding:14px 22px; border-bottom:1px solid var(--border);
+    background:rgba(11,14,20,.92); position:sticky; top:0; z-index:10; }
+  .brand{ font-weight:700; letter-spacing:.3px; }
+  header a{ color:var(--muted); text-decoration:none; padding:5px 10px; border-radius:6px; }
+  header a.on{ color:var(--text); background:var(--panel-2); border:1px solid var(--border); }
   header .sep{ flex:1; }
-  .pill{
-    font-family:var(--mono); font-size:12px; color:var(--muted);
-    border:1px solid var(--border); border-radius:20px; padding:4px 10px;
-  }
-  .layout{ display:grid; grid-template-columns: 300px 1fr; gap:0; min-height:calc(100vh - 54px); }
-  .sidebar{ border-right:1px solid var(--border); padding:18px; }
-  .sidebar h3{ font-size:11px; text-transform:uppercase; letter-spacing:1.5px; color:var(--muted); margin:18px 0 8px; }
-  .sidebar h3:first-child{ margin-top:0; }
-  .symbol-item{
-    display:flex; align-items:center; justify-content:space-between;
-    padding:9px 10px; border-radius:6px; cursor:pointer; margin-bottom:4px;
-    border:1px solid transparent;
-  }
-  .symbol-item:hover{ background:var(--panel); }
-  .symbol-item.active{ background:var(--panel-2); border-color:var(--amber-dim); }
-  .symbol-item .name{ font-family:var(--mono); font-weight:600; }
-  .dot{ width:7px; height:7px; border-radius:50%; display:inline-block; margin-right:6px; }
-  .dot.on{ background:var(--long); box-shadow:0 0 6px var(--long); }
-  .dot.off{ background:var(--muted); }
+  .layout{ display:grid; grid-template-columns:340px 1fr; min-height:calc(100vh - 54px); }
+  .sidebar{ border-right:1px solid var(--border); padding:16px; overflow:auto; }
+  main{ padding:18px 22px; min-width:0; }
+  h3{ font-size:11px; text-transform:uppercase; letter-spacing:1.5px; color:var(--muted); margin:16px 0 8px; }
+  h3:first-child{ margin-top:0; }
+  label{ display:block; font-size:12px; color:var(--muted); margin:9px 0 3px; }
+  label small{ color:var(--muted); opacity:.75; }
+  input,select{ width:100%; background:var(--panel-2); color:var(--text); border:1px solid var(--border);
+    border-radius:6px; padding:7px 9px; font-family:var(--mono); font-size:13px; }
+  input[type=checkbox]{ width:auto; }
+  button{ cursor:pointer; border-radius:6px; border:1px solid var(--border); background:var(--panel-2); color:var(--text);
+    padding:7px 12px; font-size:13px; }
+  button:hover{ border-color:var(--amber-dim); }
+  .primary{ background:var(--amber); color:#1b1304; border-color:var(--amber); font-weight:600; width:100%; margin-top:14px; }
+  .danger{ color:var(--short); }
+  .help{ font-size:11px; color:var(--muted); margin-top:2px; line-height:1.4; }
+  details{ margin-top:10px; border:1px solid var(--border); border-radius:6px; padding:6px 10px; }
+  summary{ cursor:pointer; color:var(--muted); font-size:12px; }
+  .tabs{ display:flex; gap:6px; margin-bottom:14px; }
+  .tabs button.on{ background:var(--panel-2); border-color:var(--amber-dim); color:var(--amber); }
+  table{ width:100%; border-collapse:collapse; font-size:13px; }
+  th,td{ text-align:right; padding:7px 8px; border-bottom:1px solid var(--border); white-space:nowrap; }
+  th:first-child,td:first-child,th.l,td.l{ text-align:left; }
+  th{ color:var(--muted); font-weight:500; font-size:12px; }
+  tr.row{ cursor:pointer; } tr.row:hover{ background:var(--panel); } tr.sel{ background:var(--panel-2); }
+  .mono{ font-family:var(--mono); }
+  .pos{ color:var(--long); } .neg{ color:var(--short); } .mut{ color:var(--muted); }
+  .badge{ font-size:11px; padding:2px 8px; border-radius:10px; border:1px solid var(--border); }
+  .badge.run{ color:var(--long); border-color:#245a45; } .badge.stop{ color:var(--muted); } .badge.warn{ color:var(--amber); border-color:var(--amber-dim); }
+  .cards{ display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; margin:10px 0 16px; }
+  .card{ background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:10px 12px; }
+  .card .k{ font-size:11px; color:var(--muted); } .card .v{ font-family:var(--mono); font-size:16px; margin-top:3px; }
+  .box{ background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:12px 14px; margin-bottom:14px; }
+  .box h4{ margin:0 0 8px; font-size:13px; color:var(--amber); font-weight:600; }
+  .actions{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:8px 0 12px; }
+  .actions input{ width:110px; }
+  .two{ display:grid; grid-template-columns:1fr 1fr; gap:14px; } @media(max-width:1100px){ .two{ grid-template-columns:1fr; } }
+  .events{ max-height:260px; overflow:auto; font-family:var(--mono); font-size:12px; }
+  .events div{ padding:3px 0; border-bottom:1px dashed var(--border); }
+  .empty{ color:var(--muted); padding:30px; text-align:center; }
+  .err{ color:var(--short); font-size:12px; margin-top:8px; white-space:pre-wrap; }
+  svg text{ fill:var(--muted); font-size:11px; font-family:var(--mono); }
+  .legend span{ margin-right:14px; font-size:12px; } .legend i{ display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; }
 
-  form.create{ display:flex; flex-direction:column; gap:8px; }
-  form.create label{ font-size:11px; color:var(--muted); display:block; margin-bottom:3px; }
-  form.create input, form.create select{
-    width:100%; background:var(--panel); border:1px solid var(--border); color:var(--text);
-    padding:7px 8px; border-radius:5px; font-family:var(--mono); font-size:13px;
-  }
-  .grid2{ display:grid; grid-template-columns:1fr 1fr; gap:8px; }
-  button{
-    cursor:pointer; border:none; border-radius:6px; padding:9px 12px;
-    font-weight:600; font-size:13px; font-family:var(--sans);
-  }
-  .btn-primary{ background:var(--amber); color:#1a1204; }
-  .btn-primary:hover{ filter:brightness(1.08); }
-  .btn-ghost{ background:transparent; border:1px solid var(--border); color:var(--text); }
-  .btn-danger{ background:transparent; border:1px solid var(--short); color:var(--short); }
-
-  main{ padding:22px; }
-  .empty{ color:var(--muted); padding:60px 0; text-align:center; }
-
-  .stat-row{ display:grid; grid-template-columns:repeat(5,1fr); gap:10px; margin-bottom:18px; }
-  .stat{
-    background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:12px 14px;
-  }
-  .stat .label{ font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:1px; }
-  .stat .value{ font-family:var(--mono); font-size:20px; margin-top:4px; }
-  .value.pos{ color:var(--long); } .value.neg{ color:var(--short); }
-
-  .panels{ display:grid; grid-template-columns: 1.1fr 1fr; gap:16px; }
-  .panel{ background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:16px; }
-  .panel h4{ margin:0 0 12px; font-size:12px; text-transform:uppercase; letter-spacing:1.5px; color:var(--muted); }
-
-  .ladder{ display:flex; flex-direction:column-reverse; gap:2px; max-height:520px; overflow-y:auto; }
-  .rung{
-    display:grid; grid-template-columns: 50px 1fr 90px; align-items:center; gap:8px;
-    font-family:var(--mono); font-size:12px; padding:6px 8px; border-radius:5px;
-    border:1px solid transparent;
-  }
-  .rung .idx{ color:var(--muted); text-align:right; }
-  .rung .bar{ height:6px; border-radius:3px; background:var(--border); position:relative; overflow:hidden; }
-  .rung .bar > i{ display:block; height:100%; }
-  .rung.buy .bar > i{ background: var(--long); width:100%; }
-  .rung.sell .bar > i{ background: var(--short); width:100%; }
-  .rung.empty .bar > i{ background: transparent; }
-  .rung .price{ text-align:right; }
-  .rung.center{ border-color:var(--amber); background:rgba(232,163,61,0.08); }
-  .rung.filled{ font-weight:700; }
-  .badge{ font-size:10px; padding:1px 6px; border-radius:10px; border:1px solid var(--border); }
-  .badge.filled{ border-color:var(--amber); color:var(--amber); }
-
-  .log{ display:flex; flex-direction:column; gap:6px; max-height:520px; overflow-y:auto; font-family:var(--mono); font-size:12px; }
-  .log .row{ display:flex; gap:8px; padding:6px 8px; border-radius:5px; border-left:2px solid var(--border); }
-  .log .row .t{ color:var(--muted); white-space:nowrap; }
-  .log .row.grid_filled{ border-left-color:var(--long); }
-  .log .row.take_profit{ border-left-color:var(--amber); }
-  .log .row.recenter{ border-left-color:#7aa2ff; }
-  .log .row.error, .log .row.risk_reject, .log .row.force_close{ border-left-color:var(--short); }
+  /* 账号列表 / 机器人卡片 / 创建弹窗 */
+  .acct{ border:1px solid var(--border); border-radius:8px; padding:9px 11px; margin:8px 0; background:var(--panel); cursor:pointer; }
+  .acct:hover{ border-color:var(--amber-dim); }
+  .acct.sel{ border-color:var(--amber); background:var(--panel-2); }
+  .acct .top{ display:flex; gap:8px; align-items:center; }
+  .acct .nm{ flex:1; font-weight:600; }
+  .acct .sub{ font-size:11px; color:var(--muted); margin-top:3px; }
+  .acct .menu{ display:none; gap:8px; margin-top:9px; }
+  .acct.sel .menu{ display:flex; }
+  .acct .menu button{ flex:1; padding:8px 6px; font-size:12px; }
+  .acct .menu .live{ border-color:var(--amber-dim); color:var(--amber); }
+  .unbind{ padding:3px 8px; font-size:11px; }
+  .group{ margin-bottom:22px; }
+  .group > h2{ font-size:14px; margin:0 0 4px; font-weight:600; }
+  .group > .sub{ font-size:12px; color:var(--muted); margin-bottom:10px; }
+  .bots{ display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:12px; }
+  .bot{ background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:12px 14px; cursor:pointer; }
+  .bot:hover{ border-color:var(--amber-dim); }
+  .bot.sel{ border-color:var(--amber); background:var(--panel-2); }
+  .bot .hd{ display:flex; gap:8px; align-items:center; }
+  .bot .hd b{ flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .bot .meta{ font-size:12px; color:var(--muted); margin:5px 0 9px; }
+  .bot .kv{ display:grid; grid-template-columns:1fr 1fr; gap:6px 10px; }
+  .bot .kv .k{ font-size:11px; color:var(--muted); } .bot .kv .v{ font-family:var(--mono); font-size:14px; }
+  .bot .ck{ margin-top:9px; font-size:11px; color:var(--muted); }
+  .bot .ck input{ margin-right:5px; }
+  #modal{ display:none; position:fixed; inset:0; background:rgba(0,0,0,.62); z-index:50; overflow:auto; }
+  #modal .dlg{ background:var(--bg); border:1px solid var(--border); border-radius:12px; width:min(560px,94vw); margin:28px auto; padding:18px 20px 22px; }
+  #modal .dlg h2{ margin:0 0 2px; font-size:16px; }
+  #modal .dlg .sub{ font-size:12px; color:var(--muted); margin-bottom:6px; }
+  #modal .row2{ display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  #modal .btns{ display:flex; gap:10px; margin-top:14px; } #modal .btns button{ flex:1; }
+  #modal .btns .primary{ margin-top:0; flex:2; }
+  .warnbox{ border:1px solid var(--amber-dim); color:var(--amber); border-radius:8px; padding:8px 10px; font-size:12px; margin:8px 0; line-height:1.5; }
 </style>
 </head>
 <body>
 <header>
-  <div class="brand"><span class="mark"></span> GRIDBOT · 移动网格控制台</div>
-  <a href="/bots.html" style="color:var(--amber);text-decoration:none;border:1px solid var(--amber-dim);border-radius:20px;padding:4px 12px;font-size:12px;">虚拟机器人 →</a>
-  <div class="pill" id="exchangeName">—</div>
+  <div class="brand">GRIDBOT · 机器人</div>
   <div class="sep"></div>
-  <div class="pill" id="balancePill">余额 —</div>
-  <button class="btn-ghost" id="logoutBtn" style="margin-left:12px; padding:6px 12px; font-size:12px;">退出登录</button>
+  <button id="logoutBtn" style="font-size:12px;padding:6px 12px">退出登录</button>
 </header>
-
 <div class="layout">
   <aside class="sidebar">
-    <h3>总余额</h3>
-    <div id="walletBalances" style="margin-bottom:14px;"><div class="empty" style="padding:6px 0; font-size:12px;">—</div></div>
-
     <h3>交易所账号</h3>
-    <div id="exchangeList" style="margin-bottom:10px;"></div>
-    <form class="create" id="bindForm">
-      <div class="grid2">
-        <div>
-          <label>交易所</label>
-          <select name="exchange_type" id="bindExchangeType">
-            <option value="binance_futures">币安合约</option>
-            <option value="binance_spot">币安现货</option>
-            <option value="okx">OKX合约</option>
-            <option value="okx_spot">OKX现货</option>
-          </select>
-        </div>
-        <div>
-          <label>计价货币</label>
-          <input name="quote_asset" placeholder="USDC / USDT" value="USDC" />
-        </div>
-      </div>
-      <div>
-        <label>API Key</label>
-        <input name="api_key" required />
-      </div>
-      <div>
-        <label>API Secret</label>
-        <input name="api_secret" type="password" required />
-      </div>
-      <div id="passphraseField">
-        <label>Passphrase（仅OKX需要）</label>
-        <input name="passphrase" type="password" />
-      </div>
-      <div class="grid2">
-        <div>
-          <label>测试网/模拟盘</label>
-          <select name="testnet"><option value="false">否（实盘）</option><option value="true">是</option></select>
-        </div>
-        <div id="hedgeModeField">
-          <label>双向持仓(neutral模式需要)</label>
-          <select name="hedge_mode"><option value="false">否</option><option value="true">是</option></select>
-        </div>
-      </div>
-      <div class="err" id="bindErr" style="color:var(--short); font-size:12px; min-height:14px;"></div>
-      <button class="btn-primary" type="submit">绑定并启用</button>
-    </form>
-
-    <h3>运行中的网格</h3>
-    <div id="symbolList"><div class="empty" style="padding:10px 0;">暂无</div></div>
-
-    <h3>新建网格策略</h3>
-    <form class="create" id="createForm">
-      <div>
-        <label>交易对</label>
-        <input name="symbol" placeholder="BTCUSDT" required />
-      </div>
-      <div class="grid2">
-        <div>
-          <label>模式</label>
-          <select name="mode" id="gridModeSelect">
-            <option value="long_only">只做多 (long_only)</option>
-            <option value="neutral" id="neutralModeOption">中性双向 (neutral)</option>
-          </select>
-        </div>
-        <div>
-          <label id="leverageLabel">杠杆</label>
-          <input name="leverage" id="leverageInput" type="number" value="3" min="1" max="20" />
-        </div>
-      </div>
-      <div class="hint" id="spotHint" style="display:none; font-size:11px; color:var(--muted); margin:-6px 0 4px;">
-        当前使用现货交易所：不支持做空，已固定为「只做多」、杠杆锁定为1
-      </div>
-      <div class="grid2">
-        <div>
-          <label>网格层数(单侧)</label>
-          <input name="grid_count" type="number" value="8" min="2" max="30" />
-        </div>
-        <div>
-          <label>每格金额(USDT)</label>
-          <input name="per_grid_quote_amount" type="number" value="50" min="12" />
-        </div>
-      </div>
-      <div class="grid2">
-        <div>
-          <label>ATR间距系数</label>
-          <input name="atr_spacing_multiplier" type="number" step="0.1" value="0.6" />
-        </div>
-        <div>
-          <label>重新居中阈值(格)</label>
-          <input name="recenter_threshold_grids" type="number" value="6" />
-        </div>
-      </div>
-      <div class="grid2">
-        <div>
-          <label>最小间距(%)</label>
-          <select name="min_spacing_percent" id="minSpacingSelect">
-            <option value="0.15">0.15%</option>
-            <option value="0.25">0.25%</option>
-            <option value="0.3">0.3%</option>
-            <option value="0.5" selected>0.5%</option>
-            <option value="1">1%</option>
-            <option value="2">2%</option>
-            <option value="5">5%</option>
-            <option value="10">10%</option>
-          </select>
-        </div>
-        <div>
-          <label>最大间距(%)</label>
-          <input name="max_spacing_percent" id="maxSpacingInput" type="number" step="0.1" value="3.05" min="0.15" />
-        </div>
-      </div>
-      <div class="hint" style="font-size:11px; color:var(--muted); margin:-6px 0 4px;">
-        间距由ATR动态计算，但会被限制在"最小间距"和"最大间距"这个区间内；
-        实际每笔止盈的毛利率大致等于当时的间距百分比，提高最小间距可以在手续费/滑点之外留出更厚的安全垫，
-        但也意味着触发止盈需要更大的价格波动。最大间距必须不小于最小间距，否则提交时会自动按最小间距对齐。
-      </div>
-      <div>
-        <label>止损线（保证金亏损%）</label>
-        <input name="stop_loss_pct" id="stopLossInput" type="number" step="0.5" min="1" max="100" value="15" />
-      </div>
-      <div class="hint" id="stopLossHint" style="font-size:11px; color:var(--muted); margin:-6px 0 4px;"></div>
-      <div>
-        <label>本策略最大总仓位(USDT)</label>
-        <input name="max_total_position_quote" type="number" value="2000" />
-      </div>
-      <button class="btn-primary" type="submit">启动网格</button>
-    </form>
+    <div class="help" style="margin:0 0 6px">先绑定 API，再点账号选择「实盘」或「小金库」，弹出机器人设置。</div>
+    <div id="acctList">加载中…</div>
+    <details id="bindBox"><summary>＋ 绑定新账号（币安合约 / OKX 合约）</summary>
+      <form id="bindForm" autocomplete="off">
+        <label>名称</label><input id="b_name" placeholder="例如 币安主账号" required />
+        <label>交易所</label><select id="b_ex"><option value="binance_futures">币安合约</option><option value="okx">OKX 合约</option></select>
+        <label>API Key</label><input id="b_key" required />
+        <label>API Secret</label><input id="b_secret" type="password" required />
+        <div id="b_pp_box" style="display:none"><label>Passphrase（OKX 必填）</label><input id="b_pp" type="password" /></div>
+        <div class="help">只需要「读取」和「合约交易」权限，不要开「提现」；建议在交易所给 API 设置本服务器的 IP 白名单。账号必须是双向持仓模式。绑定时会真实连一次交易所做校验。</div>
+        <button type="submit">绑定并校验</button><div class="err" id="bindErr"></div>
+      </form>
+    </details>
   </aside>
-
   <main>
-    <div id="mainContent"><div class="empty">从左侧启动一个网格，或选择一个正在运行的交易对查看详情</div></div>
+    <div class="tabs">
+      <button id="tabList" class="on">机器人</button>
+      <button id="tabCmp">并排对比</button>
+    </div>
+    <div id="viewList">
+      <div id="listBox"><div class="empty">加载中…</div></div>
+      <div id="detailBox"></div>
+    </div>
+    <div id="viewCmp" style="display:none"></div>
   </main>
 </div>
 
+<div id="modal">
+  <div class="dlg">
+    <h2 id="m_title">创建机器人</h2>
+    <div class="sub" id="m_sub"></div>
+    <form id="createForm" autocomplete="off">
+      <div id="m_warn" class="warnbox" style="display:none"></div>
+      <label>名称</label><input id="f_name" placeholder="例如 ETH 策略 A" required />
+      <label>策略</label><select id="f_strategy"></select>
+      <div class="help" id="f_desc"></div>
+      <div class="row2">
+        <div><label>交易对</label><input id="f_symbol" value="ETHUSDC" required /></div>
+        <div><label>杠杆</label><input id="f_leverage" type="number" step="any" value="10" /></div>
+      </div>
+      <label id="l_principal">金库本金 <small>（虚拟资金，计价币种）</small></label><input id="f_principal" type="number" step="any" value="1000" required />
+      <label>账户保底：净值回撤 % <small>（0=关闭）</small></label><input id="f_floor" type="number" step="any" value="0" min="0" max="99" />
+      <div class="help">净值从峰值回撤达到该比例就冻结（不再开新单，持仓与止盈单保留），需在详情页手动「解除停机」。仅新策略生效。</div>
+      <div id="paramFields"></div>
+      <details id="simBox"><summary>模拟撮合设置（高级，仅小金库）</summary>
+        <label>限价成交口径</label>
+        <select id="s_fill"><option value="trade_through">穿价（保守，默认）</option><option value="touch">触价（乐观）</option></select>
+        <label>下单延迟 ms <small>（默认 200）</small></label><input id="s_olat" type="number" placeholder="200" />
+        <label>撤单延迟 ms <small>（默认 200）</small></label><input id="s_clat" type="number" placeholder="200" />
+        <label>maker 费率 <small>（小数，留空=自动取所选账号的真实费率）</small></label><input id="s_maker" type="number" step="any" placeholder="例如 0.0002" />
+        <label>taker 费率 <small>（小数，留空=自动取所选账号的真实费率）</small></label><input id="s_taker" type="number" step="any" placeholder="例如 0.0005" />
+        <label>维持保证金率</label><input id="s_mmr" type="number" step="any" placeholder="0.005" />
+        <button type="button" id="btnRules" style="margin-top:8px;width:100%">读取该账号的费率</button>
+        <div class="help" id="rulesMsg">留空的费率在创建时会自动取所选账号的真实费率；读不到才用默认值。</div>
+        <label>吃单滑点（最小变动价位数）</label><input id="s_slip" type="number" placeholder="0" />
+        <label><input id="s_merge" type="checkbox" /> 落袋利润并入容量口径净值（复利）</label>
+      </details>
+      <div id="liveConfirmBox" style="display:none"><label><input id="f_confirm" type="checkbox" /> 我确认：这个机器人会用真实资金下单，我已了解风险</label></div>
+      <label><input id="f_start" type="checkbox" checked /> 创建后立即启动</label>
+      <div class="btns"><button type="button" id="m_cancel">取消</button><button class="primary" type="submit">创建</button></div>
+      <div class="err" id="createErr"></div>
+    </form>
+  </div>
+</div>
 <script>
-let currentSymbol = null;
-let pollTimer = null;
-
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(path, opts){
   const res = await fetch(path, opts);
   if(res.status === 401){ location.href = '/login.html'; throw new Error('未登录'); }
-  if(!res.ok){ const e = await res.json().catch(()=>({error:res.statusText})); throw new Error(e.error||res.statusText); }
-  return res.json();
+  const body = await res.json().catch(()=>({}));
+  if(!res.ok) throw new Error(body.error || res.statusText);
+  return body;
 }
-
+const post = (p, b) => api(p, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(b||{})});
 function fmt(n, d=2){ if(n===undefined||n===null||isNaN(n)) return '—'; return Number(n).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d}); }
+function cls(n){ return n>0 ? 'pos' : n<0 ? 'neg' : 'mut'; }
+function sgn(n, d=2){ return (n>0?'+':'') + fmt(n, d); }
 
-// 展示账户持有的全部币种（不只是 USDC/USDT）——现货账户尤其需要看到完整持仓，
-// 合约账户里除了 USDC/USDT 之外通常还会有已实现盈亏累计等资产，一并列出。
-function renderWalletBalances(balances){
-  const el = document.getElementById('walletBalances');
-  const held = balances.filter(b => b.total > 0 || b.available > 0);
-  if(held.length === 0){
-    el.innerHTML = '<div class="empty" style="padding:6px 0; font-size:12px;">暂无余额</div>';
-    return;
-  }
-  const sorted = held.slice().sort((a,b)=> (b.total||0) - (a.total||0));
-  el.innerHTML = sorted.map(b => `
-    <div style="display:flex; justify-content:space-between; padding:4px 2px; font-family:var(--mono); font-size:12px;">
-      <span style="color:var(--muted);">${b.asset}</span>
-      <span>${fmt(b.total, b.total < 1 ? 6 : 2)}</span>
+const STRAT_LABEL = {rotating_grid:'轮换固定步长网格', ema_atr_grid:'EMA/ATR 动态网格'};
+const MODE_LABEL = {live:'实盘（真实资金）', vault:'小金库（虚拟资金）'};
+let catalog = [], selected = null, checked = new Set(), tab = 'list', lastList = [];
+let accounts = [], selAcct = null, mctx = null, floorTouched = false;
+
+function modeBadge(b){
+  return (b.run_mode === 'live' ? '<span class="badge warn">实盘</span>' : '<span class="badge run">小金库</span>')
+    + (b.account_name ? ' <span class="mut">' + esc(b.account_name) + '</span>' : '');
+}
+
+// ---------- 左侧：账号列表 → 选「实盘 / 小金库」→ 弹出机器人设置 ----------
+async function loadAccounts(){ try{ accounts = await api('/api/accounts') || []; }catch(e){ accounts = []; } renderAccounts(); }
+function renderAccounts(){
+  if(!accounts.length){ $('acctList').innerHTML = '<div class="help">还没有绑定账号。在下方绑定币安或 OKX 的 API 后，才能创建机器人。</div>'; $('bindBox').open = true; return; }
+  $('acctList').innerHTML = accounts.map(a => `
+    <div class="acct ${a.id===selAcct?'sel':''}" data-id="${esc(a.id)}">
+      <div class="top"><span class="nm">${esc(a.name)}</span>
+        <button class="unbind" data-id="${esc(a.id)}" ${a.bot_count>0?'disabled title="还有机器人在用这个账号，请先删除它们"':''}>解绑</button></div>
+      <div class="sub">${esc(a.exchange_name)} · ${esc(a.key_hint)} · ${a.bot_count} 个机器人</div>
+      <div class="menu"><button class="live" data-mode="live">实盘（真实资金）</button><button data-mode="vault">小金库（虚拟资金）</button></div>
     </div>`).join('');
-}
-
-async function refreshStatus(){
-  try{
-    const status = await api('/api/status');
-    const modeLabel = status.exchange === 'paper' ? '' : (status.testnet ? '（测试网）' : '（实盘）');
-    document.getElementById('exchangeName').textContent = '交易所: ' + status.exchange + modeLabel;
-    const summary = status.balances_summary || [];
-    const balText = summary.length
-      ? summary.map(b => `${b.asset} ${fmt(b.available)}`).join(' · ')
-      : '—';
-    document.getElementById('balancePill').textContent = '可用余额 ' + balText;
-    renderWalletBalances(status.balances || []);
-    applySpotUIConstraints(status.exchange || '');
-
-    const grids = await api('/api/grids');
-    const listEl = document.getElementById('symbolList');
-    if(grids.length===0){
-      listEl.innerHTML = '<div class="empty" style="padding:10px 0;">暂无</div>';
-    } else {
-      listEl.innerHTML = grids.map(g => `
-        <div class="symbol-item ${g.symbol===currentSymbol?'active':''}" data-symbol="${g.symbol}">
-          <span class="name"><span class="dot ${g.running?'on':'off'}"></span>${g.symbol}</span>
-          <span style="display:flex; align-items:center; gap:8px;">
-            <span style="font-family:var(--mono); color:${g.snapshot.realized_pnl>=0?'var(--long)':'var(--short)'}">${fmt(g.snapshot.realized_pnl)}</span>
-            ${g.running ? '' : `<span class="del-symbol-btn" data-del-symbol="${g.symbol}" title="彻底删除（含历史数据）" style="color:var(--short); cursor:pointer; font-size:14px; line-height:1; padding:0 2px;">×</span>`}
-          </span>
-        </div>`).join('');
-      listEl.querySelectorAll('.symbol-item').forEach(el=>{
-        el.addEventListener('click', ()=> selectSymbol(el.dataset.symbol));
-      });
-      listEl.querySelectorAll('.del-symbol-btn').forEach(el=>{
-        el.addEventListener('click', async (ev)=>{
-          ev.stopPropagation(); // 不要顺带触发外层 symbol-item 的点击选中
-          const sym = el.dataset.delSymbol;
-          // 删除是不可逆操作：本地保存的配置、事件日志、已实现盈亏历史都会被
-          // 彻底清空，而且这个操作不会去撤销/平掉交易所上任何遗留的挂单或
-          // 持仓，务必先在交易所自行确认清楚，否则删除之后软件这边就再也
-          // 不会提示你处理它们了。
-          if(!confirm(`确定要彻底删除 ${sym} 吗？\n\n本地保存的配置、事件日志、已实现盈亏历史都会被永久清空，无法恢复。\n\n这个操作不会撤销/平掉交易所上任何遗留的挂单或持仓，请先自行去交易所确认清楚。`)) return;
-          try{
-            await api(`/api/grids/${sym}`, {method:'DELETE'});
-            if(currentSymbol === sym) currentSymbol = null;
-            refreshStatus(); renderMain();
-          } catch(e){ alert('删除失败: ' + e.message); }
-        });
-      });
-      if(!currentSymbol && grids.length>0) selectSymbol(grids[0].symbol);
-    }
-  } catch(e){ console.error(e); }
-}
-
-// 现货交易所不支持做空：锁定模式为"只做多"、杠杆固定为1，避免用户配置出
-// 一个在真实交易所必然被拒绝或行为不符预期的组合。
-function applySpotUIConstraints(exchangeId){
-  const isSpot = exchangeId.endsWith('_spot');
-  const modeSelect = document.getElementById('gridModeSelect');
-  const neutralOption = document.getElementById('neutralModeOption');
-  const leverageInput = document.getElementById('leverageInput');
-  const spotHint = document.getElementById('spotHint');
-
-  neutralOption.disabled = isSpot;
-  spotHint.style.display = isSpot ? 'block' : 'none';
-  if(isSpot){
-    if(modeSelect.value === 'neutral') modeSelect.value = 'long_only';
-    leverageInput.value = 1;
-    // 用 readOnly 而不是 disabled：disabled 的表单项提交时浏览器不会带上它的值，
-    // 会导致提交的 leverage 变成 undefined，而 readOnly 既能锁定编辑又能正常提交。
-    leverageInput.readOnly = true;
-    leverageInput.style.opacity = '0.5';
-  } else {
-    leverageInput.readOnly = false;
-    leverageInput.style.opacity = '1';
+  for(const el of $('acctList').querySelectorAll('.acct')){
+    el.addEventListener('click', e => {
+      if(e.target.classList.contains('unbind')) return;
+      const mb = e.target.closest('button[data-mode]');
+      if(mb){ openModal(el.dataset.id, mb.dataset.mode); return; }
+      selAcct = selAcct === el.dataset.id ? null : el.dataset.id; renderAccounts();
+    });
   }
-  // 程序改了杠杆的值（不会触发输入事件），手动刷新一次止损线的提示
-  if(typeof updateStopLossHint === 'function') updateStopLossHint();
-}
-
-function selectSymbol(symbol){
-  currentSymbol = symbol;
-  refreshStatus();
-  renderMain();
-}
-
-async function renderMain(){
-  const mainEl = document.getElementById('mainContent');
-  if(!currentSymbol){
-    mainEl.innerHTML = '<div class="empty">从左侧启动一个网格，或选择一个正在运行的交易对查看详情</div>';
-    return;
-  }
-  let snap, events, ticker, pnlWin;
-  try{
-    [snap, events, ticker, pnlWin] = await Promise.all([
-      api(`/api/grids/${currentSymbol}/snapshot`),
-      api(`/api/grids/${currentSymbol}/events?limit=40`),
-      api(`/api/ticker/${currentSymbol}`),
-      // 还没有任何盈亏历史记录时接口返回404，这种情况不算出错，卡片显示0即可
-      api(`/api/grids/${currentSymbol}/pnl-windows`).catch(()=>null),
-    ]);
-  } catch(e){
-    mainEl.innerHTML = `<div class="empty">加载失败: ${e.message}</div>`;
-    return;
-  }
-
-  // 按价格排序（.ladder 是 column-reverse，价格最高的在最上面）。
-  // 止盈单不再占用网格层位，它的价格由对应持仓的成本价决定，所以用"价格"而不是"层号"排序，
-  // 才能让止盈单出现在它真实所处的价位上。
-  const levels = (snap.levels||[]).slice().sort((a,b)=>a.price-b.price || a.index-b.index);
-
-  const ladderHTML = levels.map(l=>{
-    // 颜色按"这一行实际的买卖方向"：多头建仓=买(绿)，多头止盈=卖(红)，空头相反。
-    let cls = 'empty';
-    if(l.status!=='empty'){
-      const isSell = l.is_exit_order ? !l.is_short : !!l.is_short;
-      cls = isSell ? 'sell' : 'buy';
-    }
-    const filledCls = l.status==='filled' ? 'filled':'';
-    let badge = '';
-    if(l.status==='filled') badge = '<span class="badge filled">持仓</span>';
-    else if(l.status==='order_open') badge = l.is_exit_order ? '<span class="badge filled">止盈</span>' : '<span class="badge">挂单</span>';
-    const idxLabel = l.is_exit_order ? 'TP' : ((l.index>0?'+':'')+l.index);
-    return `<div class="rung ${cls} ${filledCls}">
-      <span class="idx">${idxLabel}</span>
-      <span class="bar"><i></i></span>
-      <span class="price">${fmt(l.price,4)} ${badge}</span>
-    </div>`;
-  }).join('');
-
-  const eventsHTML = events.map(e=>`
-    <div class="row ${e.event_type}">
-      <span class="t">${new Date(e.created_at).toLocaleTimeString()}</span>
-      <span>${e.message}</span>
-    </div>`).join('') || '<div class="empty">暂无事件</div>';
-
-  mainEl.innerHTML = `
-    <div class="stat-row">
-      <div class="stat"><div class="label">当前价格</div><div class="value">${fmt(ticker.price,2)}</div></div>
-      <div class="stat"><div class="label">网格中心 (EMA)</div><div class="value">${fmt(snap.center,2)}</div></div>
-      <div class="stat"><div class="label">网格间距</div><div class="value">${fmt(snap.spacing,2)} <span style="font-size:11px;color:var(--muted)">(${fmt(snap.spacing_pct,2)}%)</span></div><div style="font-size:11px;color:var(--muted);margin-top:4px;">当前杠杆 <span style="font-family:var(--mono);color:var(--text);">${fmt(snap.leverage||0,0)}x</span>${(snap.leverage>0 && snap.stop_loss_pct>0) ? ` · 止损线 <span style="font-family:var(--mono);color:var(--text);">${fmt(snap.stop_loss_pct,1)}%</span>（价格反向≈${fmt(snap.stop_loss_pct/snap.leverage,2)}%）` : ''}</div></div>
-      <div class="stat"><div class="label">已实现盈亏</div><div class="value ${snap.realized_pnl>=0?'pos':'neg'}">${fmt(snap.realized_pnl)}</div></div>
-      <div class="stat"><div class="label">浮动盈亏</div><div class="value ${snap.unrealized_pnl>=0?'pos':'neg'}">${fmt(snap.unrealized_pnl)}</div></div>
-      <div class="stat"><div class="label">总持仓名义价值</div><div class="value">${fmt(snap.total_position_quote)}</div></div>
-    </div>
-    <div class="stat-row">
-      ${[['24小时盈亏','last_24h'],['一周盈亏','last_7d'],['一季度盈亏','last_90d'],['半年盈亏','last_180d'],['一年盈亏','last_365d']].map(([label,key])=>{
-        const v = pnlWin ? (pnlWin[key]||0) : 0;
-        return `<div class="stat"><div class="label">${label}</div><div class="value ${v>=0?'pos':'neg'}">${fmt(v)}</div></div>`;
-      }).join('')}
-    </div>
-    <div class="panels">
-      <div class="panel">
-        <h4>网格结构 · ${snap.mode==='neutral'?'中性双向':'只做多'} · 重新居中 ${snap.recenter_count} 次</h4>
-        <div class="ladder">${ladderHTML || '<div class="empty">尚未初始化</div>'}</div>
-      </div>
-      <div class="panel">
-        <h4>事件日志</h4>
-        <div class="log">${eventsHTML}</div>
-      </div>
-    </div>
-    <div style="margin-top:14px;">
-      <button class="btn-danger" id="stopBtn">停止该网格</button>
-    </div>
-  `;
-  document.getElementById('stopBtn').addEventListener('click', async ()=>{
-    if(!confirm(`确认停止 ${currentSymbol} 的网格策略？（不会自动撤单或平仓）`)) return;
-    await api(`/api/grids/${currentSymbol}/stop`, {method:'POST'});
-    refreshStatus(); renderMain();
+  for(const b of $('acctList').querySelectorAll('.unbind')) b.addEventListener('click', async e => {
+    e.stopPropagation();
+    const a = accounts.find(x => x.id === b.dataset.id);
+    if(!confirm('解绑账号「'+a.name+'」？本地保存的 API 凭证会被删除（交易所里的 API 不受影响，可以去交易所删除）。')) return;
+    try{ await api('/api/accounts/' + encodeURIComponent(a.id), {method:'DELETE'}); if(selAcct === a.id) selAcct = null; await loadAccounts(); await refresh(); }
+    catch(err){ $('bindErr').textContent = err.message; $('bindBox').open = true; }
   });
 }
-
-document.getElementById('createForm').addEventListener('submit', async (ev)=>{
-  ev.preventDefault();
-  const fd = new FormData(ev.target);
-  const payload = Object.fromEntries(fd.entries());
-  ['grid_count','leverage','per_grid_quote_amount','atr_spacing_multiplier','recenter_threshold_grids',
-   'max_total_position_quote','min_spacing_percent','max_spacing_percent','stop_loss_pct']
-    .forEach(k=> payload[k] = Number(payload[k]));
-  payload.symbol = payload.symbol.toUpperCase();
-  if(payload.max_spacing_percent < payload.min_spacing_percent){
-    // 最大间距不能比最小间距还小，否则后端会按"先夹最小、再夹最大"的顺序，
-    // 悄悄把你选的最小间距又压回这个更小的最大值，等于白选——这里直接
-    // 自动对齐，不让这种情况发生。
-    payload.max_spacing_percent = payload.min_spacing_percent;
-  }
+$('b_ex').addEventListener('change', () => { $('b_pp_box').style.display = $('b_ex').value === 'okx' ? '' : 'none'; });
+$('bindForm').addEventListener('submit', async e => {
+  e.preventDefault(); $('bindErr').textContent = '校验中…（会真实连一次交易所）';
   try{
-    await api('/api/grids', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
-    currentSymbol = payload.symbol;
-    refreshStatus(); renderMain();
-  } catch(e){ alert('启动失败: ' + e.message); }
+    await post('/api/accounts', {name: $('b_name').value, exchange_type: $('b_ex').value, api_key: $('b_key').value, api_secret: $('b_secret').value, passphrase: $('b_pp').value});
+    $('b_key').value = ''; $('b_secret').value = ''; $('b_pp').value = ''; $('b_name').value = ''; $('bindErr').textContent = '';
+    $('bindBox').open = false; await loadAccounts(); await refresh();
+  }catch(err){ $('bindErr').textContent = err.message; }
 });
 
-document.getElementById('minSpacingSelect').addEventListener('change', (ev)=>{
-  const maxInput = document.getElementById('maxSpacingInput');
-  const minVal = Number(ev.target.value);
-  if(Number(maxInput.value) < minVal){
-    // 最大间距输入框是 min="0.15" + step="0.1" 的格子（0.15, 0.25, 0.35...），
-    // 直接把最小间距的值填进去很可能不在格子上（比如最小间距选5%，
-    // 0.15起步数到4.95下一格是5.05，5本身不合法），这里按格子取最近的合法值，
-    // 而不是原样抄一遍可能依然不合法的数字。
-    const n = Math.round((minVal - 0.15) / 0.1);
-    maxInput.value = (0.15 + n * 0.1).toFixed(2);
+// ---------- 弹窗：机器人设置 ----------
+function openModal(accountId, mode){
+  const a = accounts.find(x => x.id === accountId); if(!a) return;
+  mctx = {accountId, mode, exchange: a.exchange_type};
+  const live = mode === 'live';
+  $('m_title').textContent = '创建机器人 · ' + MODE_LABEL[mode];
+  $('m_sub').textContent = '账号：' + a.name + '（' + a.exchange_name + '）';
+  const w = $('m_warn');
+  w.style.display = '';
+  w.textContent = live
+    ? '⚠ 用这个账号的 API 真实下单，会动用真钱。建议先用小金库验证策略。启动前会检查：账号是双向持仓、该交易对没有遗留持仓和挂单、可用余额够分配资金。停止机器人只撤入场单，持仓和止盈单会留在交易所。创建后不会自动启动，请在详情页确认后手动启动。'
+    : '虚拟资金，订单不会发到交易所；用 ' + a.exchange_name + ' 的真实行情，以及这个账号的真实手续费率和交易规则模拟。';
+  $('l_principal').innerHTML = live ? '分配资金上限 <small>（从这个账号里拿出多少给这个机器人，计价币种）</small>' : '金库本金 <small>（虚拟资金，计价币种）</small>';
+  $('simBox').style.display = live ? 'none' : '';
+  $('liveConfirmBox').style.display = live ? '' : 'none';
+  $('f_confirm').checked = false;
+  $('f_start').checked = !live;
+  floorTouched = false; $('f_floor').value = live ? '15' : '0';
+  $('f_name').value = ''; $('createErr').textContent = '';
+  // 旧策略的实盘目前只支持币安合约账号（OKX 会改写订单号，旧策略靠订单号精确匹配，不安全）
+  const oldOpt = [...$('f_strategy').options].find(o => o.value === 'ema_atr_grid');
+  if(oldOpt){
+    const base = oldOpt.dataset.base || (oldOpt.dataset.base = oldOpt.textContent);
+    const blocked = live && a.exchange_type === 'okx';
+    oldOpt.disabled = blocked; oldOpt.textContent = blocked ? base + '（OKX 实盘暂不支持）' : base;
+    if(blocked && $('f_strategy').value === 'ema_atr_grid') $('f_strategy').value = 'rotating_grid';
   }
-});
-
-// 止损线是"保证金亏损%"，对应的价格反向幅度 = 止损线 / 杠杆。
-// 如果这个价格幅度还不到最小网格间距的 2 倍，网格刚买到第 2~3 层，一次普通回调
-// 就会触发止损（10x 杠杆 + 15% 止损 + 1% 间距时就发生过），所以在这里直接提醒。
-function updateStopLossHint(){
-  const sl  = Number(document.getElementById('stopLossInput').value) || 0;
-  const lev = Number(document.getElementById('leverageInput').value) || 1;
-  const minSp = Number(document.getElementById('minSpacingSelect').value) || 0;
-  const hint = document.getElementById('stopLossHint');
-  if(sl <= 0){ hint.textContent = ''; return; }
-  const mv = sl / lev;
-  let text = `≈ 价格从成本价反向 ${mv.toFixed(2)}% 时强平（${sl}% ÷ 杠杆 ${lev}x）。`;
-  let warn = false;
-  if(minSp > 0 && mv < 2 * minSp){
-    text += `⚠ 不到最小间距(${minSp}%)的 2 倍，网格买到第 2~3 层后一次普通回调就可能触发止损；建议调高止损线或降低杠杆。`;
-    warn = true;
-  }
-  hint.textContent = text;
-  hint.style.color = warn ? 'var(--amber, #f0a93a)' : 'var(--muted)';
+  renderParamFields();
+  $('modal').style.display = 'block';
 }
-['stopLossInput','leverageInput','minSpacingSelect'].forEach(id=>{
-  document.getElementById(id).addEventListener('input', updateStopLossHint);
-  document.getElementById(id).addEventListener('change', updateStopLossHint);
-});
-updateStopLossHint();
+function closeModal(){ $('modal').style.display = 'none'; mctx = null; }
+$('m_cancel').addEventListener('click', closeModal);
+$('modal').addEventListener('mousedown', e => { if(e.target === $('modal')) closeModal(); });
+document.addEventListener('keydown', e => { if(e.key === 'Escape' && mctx) closeModal(); });
+$('f_floor').addEventListener('input', () => { floorTouched = true; });
+$('f_strategy').addEventListener('change', renderParamFields);
 
-refreshStatus();
-setInterval(()=>{ refreshStatus(); renderMain(); }, 3000);
-
-// ---- 交易所账号绑定 ----
-
-async function refreshExchangeList(){
-  try{
-    const data = await api('/api/exchanges');
-    const el = document.getElementById('exchangeList');
-    if(!data.credentials || data.credentials.length===0){
-      el.innerHTML = '<div class="empty" style="padding:6px 0; font-size:12px;">尚未绑定任何交易所，当前使用模拟盘</div>';
-      return;
+function renderParamFields(){
+  const st = catalog.find(c => c.type === $('f_strategy').value); if(!st) return;
+  $('f_desc').textContent = st.description;
+  let html = '', group = null;
+  for(const p of st.params){
+    if(p.group !== group){ group = p.group; html += `<h3>${esc(group||'参数')}</h3>`; }
+    const id = 'p_' + p.name;
+    let input;
+    if(p.type === 'bool'){
+      html += `<label><input id="${id}" type="checkbox" ${p.default?'checked':''} /> ${esc(p.label)}</label>${p.help?`<div class="help">${esc(p.help)}</div>`:''}`;
+      continue;
     }
-    const typeNames = {binance_futures:'币安合约', binance_spot:'币安现货', okx:'OKX合约', okx_spot:'OKX现货'};
-    // 同一个交易所类型可能有"测试网"和"实盘"两条独立记录，按类型分组后测试网排前面，方便对照
-    const sorted = data.credentials.slice().sort((a,b)=>{
-      if(a.exchange_type !== b.exchange_type) return a.exchange_type.localeCompare(b.exchange_type);
-      return (b.testnet?1:0) - (a.testnet?1:0);
-    });
-    el.innerHTML = sorted.map(c => `
-      <div class="symbol-item" style="cursor:default;">
-        <span class="name">
-          <span class="dot ${c.active?'on':'off'}"></span>
-          ${typeNames[c.exchange_type]||c.exchange_type}
-          <span class="badge ${c.testnet?'':'filled'}" style="margin-left:4px;">${c.testnet?'测试网':'实盘'}</span>
-          <span style="color:var(--muted); font-weight:400; margin-left:4px;">${c.api_key_masked}</span>
-        </span>
-        <span style="display:flex; gap:6px;">
-          ${!c.active ? `<button class="btn-ghost activateBtn" data-type="${c.exchange_type}" data-testnet="${c.testnet}" style="padding:3px 8px; font-size:11px;">启用</button>` : ''}
-          <button class="btn-danger unbindBtn" data-type="${c.exchange_type}" data-testnet="${c.testnet}" style="padding:3px 8px; font-size:11px;">解绑</button>
-        </span>
-      </div>`).join('');
-    el.querySelectorAll('.unbindBtn').forEach(btn=>{
-      btn.addEventListener('click', async ()=>{
-        const mode = btn.dataset.testnet==='true' ? '测试网' : '实盘';
-        if(!confirm(`确认解绑${typeNames[btn.dataset.type]||btn.dataset.type}的${mode}凭证？解绑后如果这是当前使用中的交易所，会自动切回模拟盘。`)) return;
-        await api(`/api/exchanges/${btn.dataset.type}?testnet=${btn.dataset.testnet}`, {method:'DELETE'});
-        refreshExchangeList(); refreshStatus();
-      });
-    });
-    el.querySelectorAll('.activateBtn').forEach(btn=>{
-      btn.addEventListener('click', async ()=>{
-        await api(`/api/exchanges/${btn.dataset.type}/activate?testnet=${btn.dataset.testnet}`, {method:'POST'});
-        refreshExchangeList(); refreshStatus();
-      });
-    });
-  } catch(e){ console.error(e); }
+    if(p.type === 'select'){
+      input = `<select id="${id}">${p.options.map(o=>`<option value="${esc(o)}" ${o===p.default?'selected':''}>${esc(o)}</option>`).join('')}</select>`;
+    } else {
+      const step = p.step ?? (p.type==='int' ? 1 : 'any');
+      input = `<input id="${id}" type="number" step="${step}" value="${esc(p.default)}" ${p.min!=null?`min="${p.min}"`:''} ${p.max!=null?`max="${p.max}"`:''} />`;
+    }
+    html += `<label>${esc(p.label)}</label>${input}${p.help?`<div class="help">${esc(p.help)}</div>`:''}`;
+  }
+  $('paramFields').innerHTML = html;
 }
 
-document.getElementById('bindExchangeType').addEventListener('change', (ev)=>{
-  const isOKX = ev.target.value.startsWith('okx');
-  const isSpot = ev.target.value.endsWith('_spot');
-  document.getElementById('passphraseField').style.display = isOKX ? 'block' : 'none';
-  document.getElementById('hedgeModeField').style.display = isSpot ? 'none' : 'block';
-});
-(function(){
-  const val = document.getElementById('bindExchangeType').value;
-  document.getElementById('passphraseField').style.display = val.startsWith('okx') ? 'block' : 'none';
-  document.getElementById('hedgeModeField').style.display = val.endsWith('_spot') ? 'none' : 'block';
-})();
-
-document.getElementById('bindForm').addEventListener('submit', async (ev)=>{
-  ev.preventDefault();
-  const fd = new FormData(ev.target);
-  const payload = Object.fromEntries(fd.entries());
-  payload.testnet = payload.testnet === 'true';
-  payload.hedge_mode = payload.hedge_mode === 'true';
-  const errEl = document.getElementById('bindErr');
-  errEl.textContent = '';
+function collectSpec(){
+  const st = catalog.find(c => c.type === $('f_strategy').value);
+  const params = {};
+  for(const p of st.params){
+    const el = $('p_' + p.name); if(!el) continue;
+    params[p.name] = p.type==='bool' ? !!el.checked : p.type==='select' ? el.value : (el.value===''? p.default : Number(el.value));
+  }
+  const num = id => $(id).value === '' ? undefined : Number($(id).value);
+  const sim = { fill_model: $('s_fill').value, order_latency_ms: num('s_olat') ?? 0, cancel_latency_ms: num('s_clat') ?? 0,
+    maint_margin_rate: num('s_mmr') ?? 0, slippage_ticks: num('s_slip') ?? 0 };
+  if(num('s_maker') !== undefined) sim.maker_fee = num('s_maker');
+  if(num('s_taker') !== undefined) sim.taker_fee = num('s_taker');
+  return { name: $('f_name').value.trim(), strategy_type: st.type, symbol: $('f_symbol').value.trim().toUpperCase(), params,
+    vault: { principal: Number($('f_principal').value), leverage: Number($('f_leverage').value) || 10, merge_profit: $('s_merge').checked,
+      equity_floor_pct: Number($('f_floor').value) || 0 },
+    sim, account_id: mctx.accountId, run_mode: mctx.mode, confirmed_live: $('f_confirm').checked, start: $('f_start').checked };
+}
+$('createForm').addEventListener('submit', async e => {
+  e.preventDefault(); if(!mctx) return; $('createErr').textContent = '';
   try{
-    const res = await api('/api/exchanges', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
-    if(res.warning){ errEl.textContent = res.warning; }
-    ev.target.reset();
-    refreshExchangeList(); refreshStatus();
-  } catch(e){ errEl.textContent = '绑定失败: ' + e.message; }
+    const sp = collectSpec();
+    if(sp.run_mode === 'live'){
+      if(!sp.confirmed_live) throw new Error('请先勾选“我确认…”再创建实盘机器人');
+      const a = accounts.find(x => x.id === sp.account_id);
+      if(!confirm('即将创建【实盘】机器人「'+sp.name+'」\n账号 '+(a?a.name:'')+'（'+(a?a.exchange_name:'')+'）\n交易对 '+sp.symbol+'，分配资金 '+sp.vault.principal+'，杠杆 '+sp.vault.leverage+'x\n它会用真实资金下单。确认创建？')) return;
+    }
+    const r = await post('/api/bots', sp);
+    const startErr = r.start_error;
+    closeModal(); selected = r.id; await loadAccounts(); await refresh();
+    if(startErr) $('actErr') && ($('actErr').textContent = '已创建，但启动失败：' + startErr);
+  }catch(err){ $('createErr').textContent = err.message; }
+});
+$('btnRules').addEventListener('click', async () => {
+  if(!mctx) return;
+  const sym = $('f_symbol').value.trim().toUpperCase(); $('rulesMsg').textContent = '读取中…';
+  try{
+    const r = await api('/api/bots/account-rules?symbol=' + encodeURIComponent(sym) + '&account_id=' + encodeURIComponent(mctx.accountId));
+    if(!r.available){ $('rulesMsg').textContent = '不可用：' + r.error + '（将使用默认值）'; return; }
+    $('s_maker').value = r.maker_fee; $('s_taker').value = r.taker_fee; if(r.maint_margin_rate) $('s_mmr').value = r.maint_margin_rate;
+    $('rulesMsg').textContent = '已填入该账号的费率：maker ' + (r.maker_fee*100).toFixed(4) + '% / taker ' + (r.taker_fee*100).toFixed(4) + '%';
+  }catch(e){ $('rulesMsg').textContent = e.message; }
 });
 
-document.getElementById('logoutBtn').addEventListener('click', async ()=>{
-  await fetch('/api/auth/logout', {method:'POST'});
-  location.href = '/login.html';
-});
+// ---------- 右侧：按账号分组的机器人卡片 ----------
+function statusBadge(b){
+  if(b.liquidated) return '<span class="badge warn">已强平</span>';
+  if(b.running && b.stopped) return '<span class="badge warn">已停机线</span>';
+  return b.running ? '<span class="badge run">运行中</span>' : '<span class="badge stop">已停止</span>';
+}
+function botCard(b){
+  return `<div class="bot ${b.id===selected?'sel':''}" data-id="${esc(b.id)}">
+    <div class="hd"><b title="${esc(b.name)}">${esc(b.name)}</b>${statusBadge(b)}</div>
+    <div class="meta">${b.run_mode==='live'?'<span class="badge warn">实盘</span>':'<span class="badge run">小金库</span>'} ${STRAT_LABEL[b.strategy_type]||esc(b.strategy_type)} · <span class="mono">${esc(b.symbol)}</span></div>
+    <div class="kv">
+      <div><div class="k">净值</div><div class="v">${fmt(b.equity)} <span class="mut">${esc(b.asset)}</span></div></div>
+      <div><div class="k">收益率</div><div class="v ${cls(b.return_pct)}">${sgn(b.return_pct)}%</div></div>
+      <div><div class="k">最大回撤</div><div class="v neg">${b.max_drawdown_pct>0?'-'+fmt(b.max_drawdown_pct,1)+'%':'—'}</div></div>
+      <div><div class="k">止盈趟数</div><div class="v">${b.trips}</div></div>
+      <div><div class="k">保证金占比</div><div class="v">${fmt(b.margin_share*100,1)}%</div></div>
+      <div><div class="k">手续费/本金</div><div class="v">${fmt(b.fees_pct_of_principal,2)}%</div></div>
+    </div>
+    <label class="ck"><input type="checkbox" class="cmpck" data-id="${esc(b.id)}" ${checked.has(b.id)?'checked':''} />加入对比</label>
+  </div>`;
+}
+function renderList(list){
+  if(!accounts.length){ $('listBox').innerHTML = '<div class="empty">还没有绑定交易所账号。<br>在左侧绑定币安或 OKX 的 API 后，点账号选择「实盘」或「小金库」，就能创建机器人。</div>'; return; }
+  const known = new Set(accounts.map(a => a.id));
+  const groups = accounts.map(a => ({title: a.name, sub: a.exchange_name + ' · ' + a.key_hint, bots: list.filter(b => b.account_id === a.id)}));
+  const orphans = list.filter(b => !known.has(b.account_id));
+  if(orphans.length) groups.push({title: '未归属账号的机器人', sub: '历史数据或账号已解绑', bots: orphans});
+  $('listBox').innerHTML = groups.map(g => `<div class="group"><h2>${esc(g.title)}</h2><div class="sub">${esc(g.sub)} · ${g.bots.length} 个机器人</div>
+    ${g.bots.length ? '<div class="bots">' + g.bots.map(botCard).join('') + '</div>' : '<div class="empty" style="padding:14px;text-align:left">这个账号下还没有机器人。在左侧点这个账号，选择「实盘」或「小金库」创建。</div>'}</div>`).join('');
+  document.querySelectorAll('.bot').forEach(el => el.addEventListener('click', e => {
+    if(e.target.closest('.ck')) return; selected = el.dataset.id; refresh().then(() => $('detailBox').scrollIntoView({behavior:'smooth', block:'nearest'})); }));
+  document.querySelectorAll('.cmpck').forEach(c => c.addEventListener('change', () => { c.checked ? checked.add(c.dataset.id) : checked.delete(c.dataset.id); }));
+}
+// ---------- 曲线 ----------
+const COLORS = ['#e8a33d','#5b9cf5','#3ddc97','#ff6b6b','#c58af9','#6fd3d3'];
+function lineChart(series, w=720, h=220){
+  const pts = series.flatMap(s => s.points);
+  if(pts.length < 2) return '<div class="empty" style="padding:18px">采样点不足（每 30 秒采样一次，请稍等）</div>';
+  const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+  let x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys, 0), y1 = Math.max(...ys, 0);
+  if(x1 === x0) x1 = x0 + 1; if(y1 === y0){ y1 += 1; y0 -= 1; }
+  const padL = 52, padB = 20, padT = 8, W = w - padL - 8, H = h - padB - padT;
+  const X = x => padL + (x - x0) / (x1 - x0) * W, Y = y => padT + (1 - (y - y0) / (y1 - y0)) * H;
+  const lines = series.map((s, i) => `<polyline fill="none" stroke="${COLORS[i%COLORS.length]}" stroke-width="1.6" points="${s.points.map(p => X(p.x).toFixed(1)+','+Y(p.y).toFixed(1)).join(' ')}"/>`).join('');
+  const zero = `<line x1="${padL}" x2="${w-8}" y1="${Y(0)}" y2="${Y(0)}" stroke="#3a4258" stroke-dasharray="3 3"/>`;
+  const label = (y, t) => `<text x="4" y="${Y(y)+4}">${t}</text>`;
+  const tx = t => new Date(t).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'});
+  return `<svg viewBox="0 0 ${w} ${h}" width="100%" style="max-width:${w}px">${zero}${lines}${label(y1, fmt(y1,2))}${label(y0, fmt(y0,2))}
+    <text x="${padL}" y="${h-4}">${tx(x0)}</text><text x="${w-8}" y="${h-4}" text-anchor="end">${tx(x1)}</text></svg>`;
+}
 
-refreshExchangeList();
+// ---------- 详情 ----------
+function card(k, v, c=''){ return `<div class="card"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`; }
+function rotatingView(r){
+  if(!r || !r.initialized) return '<div class="box"><h4>策略状态</h4><div class="mut">尚未初始化</div></div>';
+  const dir = r.direction === 'long' ? '<span class="pos">做多</span>' : '<span class="neg">做空</span>';
+  const prog = r.profit_target > 0 ? `${fmt(r.profit,4)} / ${fmt(r.profit_target,2)}` : fmt(r.profit,4);
+  const lots = r.lots.map(l => `<tr><td class="l">${l.dir==='long'?'<span class="pos">多</span>':'<span class="neg">空</span>'}</td><td class="mono">${fmt(l.entry_price,2)}</td><td class="mono">${fmt(l.tp_price,2)}</td>
+    <td class="mono">${l.qty}</td><td class="mono ${cls(l.floating)}">${sgn(l.floating,3)}</td><td class="mono mut">${l.legacy?'遗留':'本轮'} #${l.round}</td></tr>`).join('') || '<tr><td colspan="6" class="mut l">没有未止盈仓位</td></tr>';
+  const ents = r.entries.map(e => `<tr><td class="l">${e.dir==='long'?'买入开多':'卖出开空'}</td><td class="mono">${fmt(e.price,2)}</td><td class="mono">${e.qty}</td><td class="mono mut">${e.canceling?'撤单中':''}</td></tr>`).join('') || '<tr><td colspan="4" class="mut l">没有入场单</td></tr>';
+  return `<div class="box"><h4>策略状态 · 轮换固定步长网格</h4>
+    <div class="cards">${card('当前方向', dir)}${card('第几轮', '#'+r.round)}${card('本轮未止盈 / 上限', r.round_open+' / '+r.round_limit)}
+      ${card('锚点 P0', fmt(r.p0,2))}${card('步长', fmt(r.step,2)+' <span class="mut">('+fmt(r.step_pct,3)+'%)</span>')}${card('每单数量', r.qty)}
+      ${card('纯利润进度', prog)}${card('已落袋', fmt(r.banked,4), cls(r.banked))}${card('落袋/换向/重锚', r.locks+' / '+r.flips+' / '+r.reanchors)}
+      ${card('多 / 空 持仓笔数', r.long_lots+' / '+r.short_lots)}${card('止盈趟数', r.trips)}${card('状态', r.stopped?`<span class="neg">${r.stop_kind==='floor'?'账户保底冻结':'已停机线'}</span>`:(r.margin_blocked?'<span class="neg">保证金不足</span>':'正常'))}</div>
+    ${r.stopped?`<div class="err">${esc(r.stop_reason)}</div><div class="actions"><button id="btnResume">解除停机</button><span class="mut">解除后回撤基准重置为当前净值；停机线触发的停机若不先降低保证金占比，可能很快再次停机。</span></div>`:''}
+    <div class="two"><div><h4>未止盈仓位（${r.lots.length}）</h4><table><thead><tr><th class="l">方向</th><th>入场价</th><th>止盈价</th><th>数量</th><th>浮盈亏</th><th class="l">归属</th></tr></thead><tbody>${lots}</tbody></table></div>
+    <div><h4>基础入场单（${r.entries.length}）</h4><table><thead><tr><th class="l">类型</th><th>价格</th><th>数量</th><th></th></tr></thead><tbody>${ents}</tbody></table></div></div></div>`;
+}
+function legacyView(l, orders){
+  if(!l) return '<div class="box"><h4>策略状态 · EMA/ATR 动态网格</h4><div class="mut">运行后显示</div></div>';
+  return `<div class="box"><h4>策略状态 · EMA/ATR 动态网格</h4><div class="cards">
+    ${card('模式', esc(l.mode))}${card('中心价', fmt(l.center,2))}${card('间距', fmt(l.spacing,2)+' <span class="mut">('+fmt(l.spacing_pct,3)+'%)</span>')}
+    ${card('当前价', fmt(l.current_price,2))}${card('累计已实现盈亏', fmt(l.realized_pnl,4), cls(l.realized_pnl))}${card('持仓名义价值', fmt(l.total_position_quote,2))}</div></div>`;
+}
+async function renderDetail(){
+  if(!selected){ $('detailBox').innerHTML = ''; return; }
+  let d, evs, eq;
+  try{ [d, evs, eq] = await Promise.all([api('/api/bots/'+selected), api('/api/bots/'+selected+'/events?limit=60'), api('/api/bots/'+selected+'/equity?limit=800')]); }
+  catch(e){ $('detailBox').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  const s = d.summary, a = d.account, real = s.run_mode === 'live';
+  const orders = (d.open_orders||[]).map(o => `<tr><td class="l">${esc(o.side)}/${esc(o.position_side)}</td><td class="mono">${fmt(o.price,2)}</td><td class="mono">${o.quantity}</td><td class="l mono mut">${esc(o.client_order_id)}</td></tr>`).join('') || '<tr><td colspan="4" class="mut l">没有挂单</td></tr>';
+  const pos = (d.positions||[]).map(p => `<tr><td class="l">${p.position_side==='long'?'多':'空'}</td><td class="mono">${p.quantity}</td><td class="mono">${fmt(p.entry_price,2)}</td><td class="mono">${fmt(p.mark_price,2)}</td><td class="mono ${cls(p.unrealized_pnl)}">${sgn(p.unrealized_pnl,3)}</td><td class="mono">${p.liquidation_price?fmt(p.liquidation_price,2):'—'}</td></tr>`).join('') || '<tr><td colspan="6" class="mut l">没有持仓</td></tr>';
+  const chart = lineChart([{points: (eq||[]).map(p => ({x: new Date(p.t).getTime(), y: s.principal ? (p.equity - s.principal) / s.principal * 100 : 0}))}]);
+  $('detailBox').innerHTML = `
+    <div class="box"><h4>${esc(s.name)} <span class="mut">· ${STRAT_LABEL[s.strategy_type]||''} · ${esc(s.symbol)}</span> ${modeBadge(s)} ${statusBadge(s)}</h4>
+      <div class="actions">
+        ${s.running ? '<button id="btnStop">停止</button>' : '<button id="btnStart">启动</button>'}
+        <button id="btnDel" class="danger">删除</button>
+        ${real ? '<span class="mut" style="margin-left:14px">真实账号：停止时只撤入场单，持仓和止盈单保留在交易所</span>'
+               : '<span class="mut" style="margin-left:14px">调整金库本金：</span><input id="adjDelta" type="number" step="any" placeholder="±数额" /><button id="btnAdj">应用</button>'}
+      </div><div class="err" id="actErr">${s.last_error?esc(s.last_error):''}</div>
+      <div class="cards">
+        ${card(real ? '分配资金' : '金库本金', fmt(a.principal))}${card('净值', fmt(a.equity))}${card('容量口径净值', fmt(a.capacity_equity))}
+        ${card('收益率', sgn(s.return_pct)+'%', cls(s.return_pct))}${card('浮盈亏', sgn(a.unrealized,3), cls(a.unrealized))}
+        ${card('已用保证金', fmt(a.used_margin)+' <span class="mut">('+fmt(a.margin_share*100,1)+'%)</span>')}${card('可用保证金', fmt(a.available))}
+        ${card(real ? '手续费（估算）' : '手续费', fmt(a.fees,4))}${card('资金费', real ? '<span class="mut">未计入</span>' : sgn(a.funding,4), real ? '' : cls(a.funding))}${card('利润池（已落袋）', fmt(a.banked,4))}
+        ${card('最大回撤', s.max_drawdown_pct>0?'-'+fmt(s.max_drawdown_pct,1)+'%':'—', 'neg')}${card('触价未成交', s.touched_not_filled)}</div>
+      <h4>收益率曲线（占本金 %）</h4>${chart}</div>
+    ${s.strategy_type==='rotating_grid' ? rotatingView(d.rotating) : legacyView(d.legacy)}
+    <div class="two"><div class="box"><h4>${real ? '持仓（交易所账户，该交易对）' : '持仓（虚拟账户）'}</h4><table><thead><tr><th class="l">方向</th><th>数量</th><th>均价</th><th>标记价</th><th>浮盈亏</th><th>强平价(估)</th></tr></thead><tbody>${pos}</tbody></table>
+      <h4 style="margin-top:12px">挂单（${(d.open_orders||[]).length}）</h4><div style="max-height:240px;overflow:auto"><table><thead><tr><th class="l">方向</th><th>价格</th><th>数量</th><th class="l">订单号</th></tr></thead><tbody>${orders}</tbody></table></div></div>
+    <div class="box"><h4>事件（最近 ${(evs||[]).length} 条）</h4><div class="events">${(evs||[]).map(e=>`<div><span class="mut">${new Date(e.created_at).toLocaleTimeString('zh-CN')}</span> <b>${esc(e.type)}</b> ${esc(e.message)}</div>`).join('') || '<div class="mut">暂无</div>'}</div></div></div>`;
+  const act = async fn => { try{ await fn(); await refresh(); }catch(e){ $('actErr').textContent = e.message; } };
+  if($('btnStart')) $('btnStart').onclick = () => { if(real && !confirm('启动【实盘】机器人「'+s.name+'」（'+s.account_name+'）？它会立刻用真实资金在 '+s.symbol+' 上挂单。')) return; act(() => post('/api/bots/'+selected+'/start')); };
+  if($('btnResume')) $('btnResume').onclick = () => act(() => post('/api/bots/'+selected+'/resume'));
+  if($('btnStop')) $('btnStop').onclick = () => act(() => post('/api/bots/'+selected+'/stop'));
+  $('btnDel').onclick = async () => {
+    if(!confirm('删除机器人「'+s.name+'」及其全部数据？此操作不可恢复。')) return;
+    try{ await api('/api/bots/'+selected,{method:'DELETE'}); selected = null; await refresh(); }
+    catch(e){
+      if(String(e.message).includes('强制删除') && confirm(e.message + '\n\n仍要强制删除吗？删除后这些持仓和止盈单需要你在币安手动处理。')){
+        try{ await api('/api/bots/'+selected+'?force=1',{method:'DELETE'}); selected = null; await refresh(); }catch(e2){ $('actErr').textContent = e2.message; }
+      } else { $('actErr').textContent = e.message; }
+    }
+  };
+  if($('btnAdj')) $('btnAdj').onclick = () => act(() => post('/api/bots/'+selected+'/vault/adjust', {delta: Number($('adjDelta').value)}));
+}
 
+// ---------- 并排对比 ----------
+async function renderCompare(){
+  const ids = [...checked].filter(id => lastList.some(b => b.id === id));
+  if(ids.length < 2){ $('viewCmp').innerHTML = '<div class="empty">在「机器人」页的列表里勾选至少 2 个机器人，再回到这里对比。</div>'; return; }
+  const items = await api('/api/bots/compare?ids=' + ids.join(','));
+  const series = items.map(it => ({name: it.summary.name, points: it.series.map(p => ({x: new Date(p.t).getTime(), y: p.ret_pct}))}));
+  const legend = items.map((it, i) => `<span><i style="background:${COLORS[i%COLORS.length]}"></i>${esc(it.summary.name)}</span>`).join('');
+  const row = (label, f, hint) => `<tr><td class="l" ${hint?`title="${hint}"`:''}>${label}</td>${items.map(it => `<td class="mono">${f(it.summary)}</td>`).join('')}</tr>`;
+  $('viewCmp').innerHTML = `<div class="box"><h4>收益率曲线（占各自金库本金 %）</h4><div class="legend">${legend}</div>${lineChart(series, 900, 280)}</div>
+    <div class="box"><table><thead><tr><th class="l">指标</th>${items.map(it=>`<th>${esc(it.summary.name)}</th>`).join('')}</tr></thead><tbody>
+    ${row('账号 / 资金', s=>esc((s.account_name||'未绑定账号') + ' · ' + (s.run_mode==='live'?'实盘':'小金库')))}${row('策略', s=>STRAT_LABEL[s.strategy_type]||s.strategy_type)}${row('交易对', s=>esc(s.symbol))}${row('本金 / 分配资金', s=>fmt(s.principal)+' '+esc(s.asset))}
+    ${row('净值', s=>fmt(s.equity))}${row('收益率', s=>`<span class="${cls(s.return_pct)}">${sgn(s.return_pct)}%</span>`)}
+    ${row('最大回撤', s=>s.max_drawdown_pct>0?'-'+fmt(s.max_drawdown_pct,1)+'%':'—')}${row('浮盈亏', s=>sgn(s.unrealized,3))}
+    ${row('手续费 / 本金', s=>fmt(s.fees_pct_of_principal,2)+'%')}${row('资金费', s=>sgn(s.funding,4))}${row('止盈趟数', s=>s.trips)}
+    ${row('保证金占比', s=>fmt(s.margin_share*100,1)+'%')}${row('触价未成交', s=>s.touched_not_filled, '触价但按穿价口径没有成交的次数：越大说明触价口径越乐观')}
+    ${row('行情中断次数', s=>s.data_gaps)}${row('强平', s=>s.liquidated?'<span class="neg">是</span>':'否')}</tbody></table></div>`;
+}
+
+
+// ---------- 主循环 ----------
+async function refresh(){
+  try{
+    lastList = await api('/api/bots'); renderList(lastList);
+    if(tab === 'list') await renderDetail(); else await renderCompare();
+  }catch(e){ $('listBox').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+}
+function setTab(t){ tab = t; $('tabList').classList.toggle('on', t==='list'); $('tabCmp').classList.toggle('on', t==='cmp');
+  $('viewList').style.display = t==='list' ? '' : 'none'; $('viewCmp').style.display = t==='cmp' ? '' : 'none'; refresh(); }
+$('tabList').onclick = () => setTab('list'); $('tabCmp').onclick = () => setTab('cmp');
+$('logoutBtn').onclick = async () => { await fetch('/api/auth/logout', {method:'POST'}); location.href = '/login.html'; };
+(async () => {
+  catalog = await api('/api/bots/strategies');
+  $('f_strategy').innerHTML = catalog.map(c => `<option value="${esc(c.type)}">${esc(c.label)}</option>`).join('');
+  renderParamFields(); await loadAccounts(); await refresh();
+  setInterval(() => { if(!document.hidden && !mctx) refresh(); }, 4000);
+})();
 </script>
 </body>
 </html>
