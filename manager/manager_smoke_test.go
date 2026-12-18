@@ -52,11 +52,12 @@ func TestCircuitBreakerTriggersOnExtremeMove(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	time.Sleep(200 * time.Millisecond) // 让引擎完成初始化+挂出初始订单
+	waitGridInitialized(t, mgr, "TESTUSDT") // 让引擎完成初始化
 
 	// 制造一次剧烈的价格跳动（+20%），应触发熔断
 	paperEx.InjectPrice("TESTUSDT", 1200)
-	time.Sleep(200 * time.Millisecond) // 等待下一个tick周期检测到这次跳动
+	// 等下一个 tick 周期检测到这次跳动（慢磁盘上一个 tick 可能要好几秒）
+	waitFor(t, "极端跳动后进入熔断状态", func() bool { b, _ := rk.InCircuitBreaker(); return b })
 
 	inBreaker, until := rk.InCircuitBreaker()
 	if !inBreaker {
@@ -87,13 +88,7 @@ func TestAutoPauseOnConsecutiveErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if !mgr.IsRunning("BADSYMBOL") {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	waitFor(t, "连续失败后网格被自动停止", func() bool { return !mgr.IsRunning("BADSYMBOL") })
 
 	if mgr.IsRunning("BADSYMBOL") {
 		t.Fatalf("期望连续失败后网格被自动停止，但仍在运行")
@@ -141,7 +136,7 @@ func TestForceCloseActuallyClosesPosition(t *testing.T) {
 	if _, err := mgr.StartGrid(cfg, 50*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(300 * time.Millisecond) // 初始化+挂初始买单
+	waitGridReady(t, mgr, paperEx, "TESTUSDT") // 初始化+挂初始买单
 
 	// 价格小幅下跌（约-3%），只穿越最近的一层买单，建立多头仓位。
 	// 用轮询代替固定 sleep，避免在共享CPU的沙盒环境里因调度延迟导致的时序抖动。
@@ -165,14 +160,10 @@ func TestForceCloseActuallyClosesPosition(t *testing.T) {
 	}
 	paperEx.InjectPrice("TESTUSDT", topBuy-0.25*snap.Spacing)
 	var positions []exchange.Position
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	waitFor(t, "价格下跌后建立持仓", func() bool {
 		positions, _ = paperEx.GetPositions(context.Background(), "TESTUSDT")
-		if len(positions) > 0 {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return len(positions) > 0
+	})
 	if len(positions) == 0 {
 		t.Fatalf("期望价格下跌后已经建仓，但没有持仓")
 	}
@@ -184,13 +175,21 @@ func TestForceCloseActuallyClosesPosition(t *testing.T) {
 	// 止盈价 = 成本 + 一个间距，所以只回升半个间距——写死固定金额（比如 +30）的话，
 	// 间距比它小的时候就会越过止盈价，把仓位正常止盈平掉，测试就会随机失败。
 	paperEx.InjectPrice("TESTUSDT", entryPrice+0.5*snap.Spacing)
-	time.Sleep(300 * time.Millisecond)
+	// 等引擎在一个 tick 里看到这个浮盈峰值（快照里出现浮盈）
+	waitFor(t, "引擎记录到浮盈峰值", func() bool {
+		s, ok := mgr.Snapshot(context.Background(), "TESTUSDT")
+		return ok && s.UnrealizedPnL > 0
+	})
 
 	// 价格回落到入场价下方，制造从峰值的深度回撤，应触发强平保护
 	// 只回落到成本下方 0.75 个间距：足够制造深度回撤，又不会穿越更低一层买单（成本 - 1个间距），
 	// 避免在强平的同时又成交一笔新买单、干扰"强平后无持仓"的判断。
 	paperEx.InjectPrice("TESTUSDT", entryPrice-0.75*snap.Spacing)
-	time.Sleep(300 * time.Millisecond) // 给强平下单+网格重置留够时间
+	// 给强平下单+网格重置留够时间：等到仓位真的被平掉
+	waitFor(t, "强平后仓位被平掉", func() bool {
+		p, _ := paperEx.GetPositions(context.Background(), "TESTUSDT")
+		return len(p) == 0
+	})
 
 	positionsAfter, _ := paperEx.GetPositions(context.Background(), "TESTUSDT")
 	if len(positionsAfter) != 0 {

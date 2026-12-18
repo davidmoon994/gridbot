@@ -50,7 +50,8 @@ NEW_COMMIT="$(as_run_user "cd '$SRC_DIR' && git rev-parse --short HEAD")"
 
 if [ -z "${SKIP_TESTS:-}" ]; then
   say "静态检查与测试（失败会中止升级，不影响正在运行的服务）"
-  as_run_user "cd '$SRC_DIR' && go vet ./... && go test ./..."
+  # -p 1：测试包逐个运行。小 VPS 上多个包同时跑会互相抢 CPU 和磁盘，带固定等待时限的测试会随机超时（不是代码错误）
+  as_run_user "cd '$SRC_DIR' && go vet ./... && go test -count=1 -p 1 ./..."
 fi
 
 say "编译到临时文件"

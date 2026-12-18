@@ -33,12 +33,7 @@ func stopLossScenario(t *testing.T, stopLossPct float64) (*Manager, *exchange.Pa
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { mgr.StopGrid("TESTUSDT") })
-	time.Sleep(300 * time.Millisecond)
-
-	snap, ok := mgr.Snapshot(context.Background(), "TESTUSDT")
-	if !ok || snap.Spacing <= 0 {
-		t.Fatalf("网格没有初始化完成: %+v", snap)
-	}
+	snap := waitGridReady(t, mgr, paperEx, "TESTUSDT")
 	orders, _ := paperEx.GetOpenOrders(context.Background(), "TESTUSDT")
 	topBuy := 0.0
 	for _, o := range orders {
@@ -52,16 +47,20 @@ func stopLossScenario(t *testing.T, stopLossPct float64) (*Manager, *exchange.Pa
 	paperEx.InjectPrice("TESTUSDT", topBuy-0.25*snap.Spacing)
 
 	var pos []exchange.Position
-	for d := time.Now().Add(3 * time.Second); time.Now().Before(d); time.Sleep(50 * time.Millisecond) {
-		if pos, _ = paperEx.GetPositions(context.Background(), "TESTUSDT"); len(pos) > 0 {
-			break
-		}
-	}
-	if len(pos) == 0 {
-		t.Fatal("没有建立持仓")
-	}
+	waitFor(t, "建立持仓", func() bool {
+		pos, _ = paperEx.GetPositions(context.Background(), "TESTUSDT")
+		return len(pos) > 0
+	})
 	entry, qty := pos[0].EntryPrice, pos[0].Quantity
-	time.Sleep(150 * time.Millisecond) // 让引擎先把止盈单挂好
+	waitFor(t, "引擎挂好止盈单", func() bool { // 让引擎先把止盈单挂好
+		oo, _ := paperEx.GetOpenOrders(context.Background(), "TESTUSDT")
+		for _, o := range oo {
+			if o.Side == exchange.SideSell {
+				return true
+			}
+		}
+		return false
+	})
 	paperEx.InjectPrice("TESTUSDT", entry*0.975)
 	return mgr, paperEx, entry, qty
 }
@@ -82,7 +81,7 @@ func TestPerGridStopLossForceClosesAndRecordsRealizedLoss(t *testing.T) {
 	mgr, paperEx, entry, qty := stopLossScenario(t, 5)
 
 	closed := false
-	for d := time.Now().Add(3 * time.Second); time.Now().Before(d); time.Sleep(50 * time.Millisecond) {
+	for d := time.Now().Add(60 * time.Second); time.Now().Before(d); time.Sleep(50 * time.Millisecond) {
 		if pos, _ := paperEx.GetPositions(context.Background(), "TESTUSDT"); len(pos) == 0 {
 			closed = true
 			break
@@ -95,7 +94,7 @@ func TestPerGridStopLossForceClosesAndRecordsRealizedLoss(t *testing.T) {
 	// 读的是读循环在 tick 结束时才刷新的缓存。等“已计入”事件和快照缓存都更新后
 	// 再断言，否则在写盘慢的机器上会读到旧值（已实现盈亏仍为 0）。
 	settled := false
-	for d := time.Now().Add(5 * time.Second); time.Now().Before(d); time.Sleep(20 * time.Millisecond) {
+	for d := time.Now().Add(60 * time.Second); time.Now().Before(d); time.Sleep(20 * time.Millisecond) {
 		cur, _ := mgr.Snapshot(context.Background(), "TESTUSDT")
 		if strings.Contains(eventsText(t, mgr), "强平盈亏已计入已实现盈亏") && cur.RealizedPnL != 0 {
 			settled = true
@@ -126,9 +125,14 @@ func TestPerGridStopLossForceClosesAndRecordsRealizedLoss(t *testing.T) {
 
 // 没有单独配置止损线（0）：沿用引擎默认 15%，同样的 7.5% 浮亏不会触发，已实现盈亏也不变。
 func TestDefaultStopLossDoesNotTriggerAtSmallerLoss(t *testing.T) {
-	mgr, paperEx, _, _ := stopLossScenario(t, 0)
+	mgr, paperEx, entry, _ := stopLossScenario(t, 0)
 
-	time.Sleep(800 * time.Millisecond) // 足够跑十几个 tick
+	// 先等引擎在一个 tick 里看到了这次下跌（否则“没触发强平”可能只是因为还没轮到检查），再多跑一阵
+	waitFor(t, "引擎看到下跌后的价格", func() bool {
+		s, ok := mgr.Snapshot(context.Background(), "TESTUSDT")
+		return ok && math.Abs(s.CurrentPrice-entry*0.975) < 1e-6
+	})
+	time.Sleep(800 * time.Millisecond) // 再跑十几个 tick，确认不会触发强平
 	if pos, _ := paperEx.GetPositions(context.Background(), "TESTUSDT"); len(pos) == 0 {
 		t.Fatalf("默认止损线 15%%，浮亏 7.5%% 不应强平，但持仓已没了。事件:\n%s", eventsText(t, mgr))
 	}
