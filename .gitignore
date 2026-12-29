@@ -32,3 +32,13 @@ Thumbs.db
 
 # Go 相关
 /vendor/
+
+# VPS 运行产物与更新缓存（不加入源码仓库）
+/.cache/
+/.config/go/
+/go/
+/backup/
+/feedcheck
+/replay
+/gridbot.prev
+/gridbot.new
