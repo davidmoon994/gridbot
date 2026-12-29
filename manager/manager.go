@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"regexp"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -84,6 +85,11 @@ type Trader struct {
 	running bool
 
 	mu sync.RWMutex
+	// 盈亏快照写入的节流状态（见 recordPnL）
+	pnlRecorded     bool
+	pnlLastWrite    time.Time
+	pnlLastRealized float64
+	pnlLastPrune    time.Time
 	// peakPnLPct 按持仓方向（多/空）分别记录历史最高浮盈百分比，
 	// 用于风控引擎的回撤保护判断——neutral模式下多空仓位是独立的，
 	// 不能共用一个峰值，否则会出现"多头刚开仓但空头已经在回撤"这类误判。
@@ -129,15 +135,24 @@ type Manager struct {
 
 	mu      sync.RWMutex
 	traders map[string]*Trader
+
+	rejects *rejectLimiter // 风控拒绝日志限流（同一类原因 10 分钟只记一次）
+	// writePnL 写一行盈亏快照。默认写数据库；测试里替换成计数器，避免为了数“写了几次”真的写上千次库。
+	writePnL func(symbol string, realized, positionQuote float64, at time.Time) error
+	// now 返回当前时间，默认 time.Now；风控拒绝限流用它判断窗口，测试里换成可控时钟，不依赖真实时间的快慢。
+	now func() time.Time
 }
 
 // New 创建一个尚未绑定交易所的 Manager，调用方需紧接着调用 SetExchange
 // 设置初始交易所（通常是模拟盘或恢复的已绑定交易所）。
 func New(rk *risk.Engine, st *store.Store) *Manager {
 	return &Manager{
-		rk:      rk,
-		st:      st,
-		traders: map[string]*Trader{},
+		rk:       rk,
+		st:       st,
+		traders:  map[string]*Trader{},
+		rejects:  newRejectLimiter(rejectLogEvery),
+		writePnL: st.RecordPnLSnapshot,
+		now:      time.Now,
 	}
 }
 
@@ -157,10 +172,7 @@ func (m *Manager) SetExchange(rawEx exchange.Exchange, exchangeID string, testne
 	m.exchangeID = exchangeID
 	m.isTestnet = testnet
 	m.quoteAsset = quoteAsset
-	m.guardedEx = risk.NewGuardedExchange(rawEx, m.rk, m.buildAccountState(), func(symbol, reason string) {
-		_ = m.st.LogEvent(symbol, "risk_reject", reason, time.Now())
-		log.Printf("[风控拒绝] %s: %s", symbol, reason)
-	})
+	m.guardedEx = risk.NewGuardedExchange(rawEx, m.rk, m.buildAccountState(), m.onRiskReject)
 }
 
 // buildAccountState 构造供风控引擎使用的账户状态查询函数。
@@ -541,7 +553,7 @@ func (m *Manager) tick(ctx context.Context, t *Trader) {
 
 	if ticker2, err := rawEx.GetTicker(ctx, t.Symbol); err == nil {
 		core := t.engine.Core(ticker2.Price)
-		_ = m.st.RecordPnLSnapshot(t.Symbol, core.RealizedPnL, core.TotalPositionQuote, time.Now())
+		m.recordPnL(t, core.RealizedPnL, core.TotalPositionQuote, time.Now())
 		snapPrice = ticker2.Price
 	}
 }
@@ -776,3 +788,95 @@ func (m *Manager) IsRunning(symbol string) bool {
 
 // Store 暴露存储层，供 API 查询事件/历史
 func (m *Manager) Store() *store.Store { return m.st }
+
+// ---- 盈亏快照与风控拒绝日志的节流 ----
+
+const (
+	// pnlRecordInterval 盈亏快照最多每分钟写一行；累计已实现盈亏一变就立刻写。
+	// 这份历史只用来：重启后接着上次的累计盈亏往下算，以及算 24 小时/一周/一季度/半年/一年窗口盈亏，
+	// 分钟精度足够。每个周期（2 秒）写一行的话，一个机器人一天 4.3 万行、约 40MB，
+	// 而且每次写库都是一次磁盘同步。
+	pnlRecordInterval = time.Minute
+	// pnlKeepFor 盈亏快照保留时长：一年窗口再加一点余量。
+	pnlKeepFor    = 400 * 24 * time.Hour
+	pnlPruneEvery = 6 * time.Hour
+	// rejectLogEvery 同一类风控拒绝原因最多每 10 分钟记一次。
+	rejectLogEvery = 10 * time.Minute
+)
+
+// shouldRecordPnL 决定本周期要不要写盈亏快照：第一次、累计已实现盈亏变了、或距上次写入满一分钟。
+func shouldRecordPnL(recorded bool, lastWrite time.Time, lastRealized, realized float64, now time.Time) bool {
+	return !recorded || realized != lastRealized || now.Sub(lastWrite) >= pnlRecordInterval
+}
+
+func (m *Manager) recordPnL(t *Trader, realized, positionQuote float64, now time.Time) {
+	t.mu.Lock()
+	write := shouldRecordPnL(t.pnlRecorded, t.pnlLastWrite, t.pnlLastRealized, realized, now)
+	prune := now.Sub(t.pnlLastPrune) >= pnlPruneEvery
+	if write {
+		t.pnlRecorded, t.pnlLastWrite, t.pnlLastRealized = true, now, realized
+	}
+	if prune {
+		t.pnlLastPrune = now
+	}
+	t.mu.Unlock()
+	if write {
+		_ = m.writePnL(t.Symbol, realized, positionQuote, now)
+	}
+	if prune {
+		if n, err := m.st.PrunePnLHistory(now.Add(-pnlKeepFor)); err == nil && n > 0 {
+			log.Printf("[清理] %s 的盈亏历史已删除 %d 条超过 %d 天的旧记录", t.Symbol, n, int(pnlKeepFor/(24*time.Hour)))
+		}
+	}
+}
+
+// rejectLimiter 对风控拒绝做限流：同一个交易对、同一类原因，窗口内只放行第一条，
+// 之后被合并的次数在窗口结束后的下一条里一起报告。
+type rejectLimiter struct {
+	mu     sync.Mutex
+	window time.Duration
+	last   map[string]rejectState
+}
+
+type rejectState struct {
+	at         time.Time
+	suppressed int
+}
+
+func newRejectLimiter(window time.Duration) *rejectLimiter {
+	return &rejectLimiter{window: window, last: map[string]rejectState{}}
+}
+
+var digitsRe = regexp.MustCompile(`[0-9]+(\.[0-9]+)?`)
+
+// allow 返回是否应该记录这一条；suppressed 是此前被合并掉的同类拒绝次数。
+// 原因文本里的数字（比如“预计仓位占净值 56.0%”）每次都在微调，所以判断“同一类”时先把数字抹掉。
+func (r *rejectLimiter) allow(symbol, reason string, now time.Time) (ok bool, suppressed int) {
+	key := symbol + "|" + digitsRe.ReplaceAllString(reason, "#")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	st, seen := r.last[key]
+	if seen && now.Sub(st.at) < r.window {
+		st.suppressed++
+		r.last[key] = st
+		return false, 0
+	}
+	r.last[key] = rejectState{at: now}
+	return true, st.suppressed
+}
+
+// onRiskReject 处理一次风控拒绝。
+// 引擎每个周期都会重新尝试挂同一批被拒绝的单：不限流的话，每次拒绝都写一行数据库、打一行日志，
+// 在慢磁盘上能把一个周期拖到几百毫秒，数据库和日志也会无限增长。同一类原因 10 分钟只记一次。
+func (m *Manager) onRiskReject(symbol, reason string) {
+	ok, suppressed := m.rejects.allow(symbol, reason, m.now())
+	if !ok {
+		return
+	}
+	msg := reason
+	if suppressed > 0 {
+		msg = fmt.Sprintf("%s（过去 %d 分钟内同类拒绝重复了 %d 次，已合并）", reason, int(rejectLogEvery/time.Minute), suppressed)
+	}
+	_ = m.st.LogEvent(symbol, "risk_reject", msg, time.Now())
+	log.Printf("[风控拒绝] %s: %s", symbol, msg)
+}

@@ -357,6 +357,17 @@ func (s *Store) RecordPnLSnapshot(symbol string, realizedPnL, totalPositionQuote
 	return err
 }
 
+// PrunePnLHistory 删除 before 之前的盈亏快照，但每个交易对永远保留最新的一行
+// （启动时要靠它接着上次的累计已实现盈亏往下算）。返回删除的行数。
+func (s *Store) PrunePnLHistory(before time.Time) (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM pnl_history WHERE created_at < ?
+		AND id NOT IN (SELECT MAX(id) FROM pnl_history GROUP BY symbol)`, before.UTC())
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // PnLPoint 盈亏历史点
 type PnLPoint struct {
 	RealizedPnL        float64   `json:"realized_pnl"`

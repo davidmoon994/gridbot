@@ -34,6 +34,17 @@ as_run_user() { sudo -u "$RUN_USER" env PATH="$PATH:$GO_BIN" GOPROXY="$GOPROXY_V
 [ -d "$SRC_DIR/.git" ] || die "找不到源码目录 $SRC_DIR（请先按部署指南 git clone）"
 [ -x "$GO_BIN/go" ] || die "找不到 Go：$GO_BIN/go"
 
+# 磁盘空间预检：备份数据库要再占一份数据库大小，编译还要缓存。空间不够时现在就中止（服务还没动），
+# 总比备份写到一半磁盘满、或者运行中的机器人因为写不进数据库而丢状态要好。
+if [ -f "$APP_DIR/gridbot.db" ]; then
+  db_kb=$(( $(stat -c %s "$APP_DIR/gridbot.db") / 1024 ))
+  need_kb=$(( db_kb * 2 + 307200 ))                       # 数据库大小 ×2（备份+余量）再加 300MB
+  avail_kb=$(df -Pk "$APP_DIR" | awk 'NR==2{print $4}')
+  if [ "$avail_kb" -lt "$need_kb" ]; then
+    die "磁盘剩余空间不足：可用 $((avail_kb/1024))MB，升级至少需要 $((need_kb/1024))MB（数据库 $((db_kb/1024))MB）。请先清理 $APP_DIR/backup、go 缓存或日志后再升级（服务未受影响）。"
+  fi
+fi
+
 say "当前版本"
 as_run_user "cd '$SRC_DIR' && git log -1 --format='%h %s (%cd)' --date=short"
 OLD_COMMIT="$(as_run_user "cd '$SRC_DIR' && git rev-parse --short HEAD")"
@@ -58,8 +69,8 @@ say "编译到临时文件"
 as_run_user "cd '$SRC_DIR' && go build -o '$APP_DIR/gridbot.new' . && go build -o '$APP_DIR/feedcheck' ./cmd/feedcheck && go build -o '$APP_DIR/replay' ./cmd/replay"
 
 if [ -f "$APP_DIR/gridbot.db" ]; then
-  say "备份数据库（含 API Key 明文，请勿放进 git 目录或公开位置）"
-  as_run_user "mkdir -p '$APP_DIR/backup' && cp -p '$APP_DIR/gridbot.db' '$APP_DIR/backup/gridbot.db.$(date +%Y%m%d-%H%M%S)' && ls -1t '$APP_DIR'/backup/gridbot.db.* | tail -n +11 | xargs -r rm -f"
+  say "备份数据库（含 API Key 明文，请勿放进 git 目录或公开位置；只保留最近 2 份）"
+  as_run_user "mkdir -p '$APP_DIR/backup' && cp -p '$APP_DIR/gridbot.db' '$APP_DIR/backup/gridbot.db.$(date +%Y%m%d-%H%M%S)' && ls -1t '$APP_DIR'/backup/gridbot.db.* | tail -n +3 | xargs -r rm -f"
 fi
 
 say "停止服务（会先保存虚拟机器人状态）"
