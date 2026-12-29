@@ -68,13 +68,22 @@ fi
 say "编译到临时文件"
 as_run_user "cd '$SRC_DIR' && go build -o '$APP_DIR/gridbot.new' . && go build -o '$APP_DIR/feedcheck' ./cmd/feedcheck && go build -o '$APP_DIR/replay' ./cmd/replay"
 
-if [ -f "$APP_DIR/gridbot.db" ]; then
-  say "备份数据库（含 API Key 明文，请勿放进 git 目录或公开位置；只保留最近 2 份）"
-  as_run_user "mkdir -p '$APP_DIR/backup' && cp -p '$APP_DIR/gridbot.db' '$APP_DIR/backup/gridbot.db.$(date +%Y%m%d-%H%M%S)' && ls -1t '$APP_DIR'/backup/gridbot.db.* | tail -n +3 | xargs -r rm -f"
-fi
+was_active=0
+if systemctl is-active --quiet "$SVC"; then was_active=1; fi
+ensure_service_running() {
+  if [ "$was_active" = 1 ] && ! systemctl is-active --quiet "$SVC"; then
+    systemctl start "$SVC" || true
+  fi
+}
+trap ensure_service_running EXIT
 
-say "停止服务（会先保存虚拟机器人状态）"
+say "停止服务（保存机器人状态并 checkpoint SQLite WAL）"
 systemctl stop "$SVC"
+
+if [ -f "$APP_DIR/gridbot.db" ]; then
+  say "备份数据库（服务已停止，含 API Key 明文；只保留最近 1 份）"
+  as_run_user "mkdir -p '$APP_DIR/backup' && cp -p '$APP_DIR/gridbot.db' '$APP_DIR/backup/gridbot.db.$(date +%Y%m%d-%H%M%S)' && ls -1t '$APP_DIR'/backup/gridbot.db.* | tail -n +2 | xargs -r rm -f"
+fi
 
 [ -f "$APP_DIR/gridbot" ] && as_run_user "cp -p '$APP_DIR/gridbot' '$APP_DIR/gridbot.prev'"
 as_run_user "mv '$APP_DIR/gridbot.new' '$APP_DIR/gridbot'"
@@ -111,6 +120,9 @@ if [ -z "$ok" ]; then
   fi
   die "升级失败，已尝试回滚。源码目录停在 $NEW_COMMIT，如需回退源码：cd $SRC_DIR && git checkout $OLD_COMMIT"
 fi
+
+# Go 构建缓存可再生成，不在每次更新后长期占磁盘。
+as_run_user "cd '$SRC_DIR' && go clean -cache" || echo "警告：清理 Go 编译缓存失败，部署仍已成功。"
 
 say "升级成功：$OLD_COMMIT → $NEW_COMMIT"
 journalctl -u "$SVC" -n 15 --no-pager || true
