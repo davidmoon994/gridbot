@@ -501,8 +501,13 @@ func (o *OKXExchange) CancelOrder(ctx context.Context, symbol string, exchangeOr
 }
 
 func (o *OKXExchange) GetOpenOrders(ctx context.Context, symbol string) ([]Order, error) {
-	instId := o.instId(symbol)
-	data, err := o.signedGet(ctx, "/api/v5/trade/orders-pending", url.Values{"instId": {instId}})
+	params := url.Values{}
+	if symbol == "" {
+		params.Set("instType", "SWAP")
+	} else {
+		params.Set("instId", o.instId(symbol))
+	}
+	data, err := o.signedGet(ctx, "/api/v5/trade/orders-pending", params)
 	if err != nil {
 		return nil, err
 	}
@@ -525,6 +530,7 @@ func (o *OKXExchange) GetOrder(ctx context.Context, symbol string, exchangeOrder
 
 func parseOKXOrders(data json.RawMessage, symbol string) ([]Order, error) {
 	var arr []struct {
+		InstId    string `json:"instId"`
 		OrdId     string `json:"ordId"`
 		ClOrdId   string `json:"clOrdId"`
 		Side      string `json:"side"`
@@ -543,6 +549,9 @@ func parseOKXOrders(data json.RawMessage, symbol string) ([]Order, error) {
 	}
 	out := make([]Order, 0, len(arr))
 	for _, r := range arr {
+		if symbol == "" && !strings.HasSuffix(r.InstId, "-USDT-SWAP") && !strings.HasSuffix(r.InstId, "-USDC-SWAP") {
+			continue
+		}
 		status := OrderStatusNew
 		switch r.State {
 		case "filled":
@@ -561,17 +570,22 @@ func parseOKXOrders(data json.RawMessage, symbol string) ([]Order, error) {
 		out = append(out, Order{
 			ExchangeOrderID: r.OrdId,
 			ClientOrderID:   r.ClOrdId,
-			Symbol:          symbol,
-			Side:            Side(r.Side),
-			PositionSide:    posSide,
-			Type:            OrderType(r.OrdType),
-			Price:           parseF(r.Px),
-			Quantity:        parseF(r.Sz),
-			FilledQuantity:  parseF(r.AccFillSz),
-			AvgFillPrice:    parseF(r.AvgPx),
-			Status:          status,
-			CreatedAt:       time.UnixMilli(cTimeMs),
-			UpdatedAt:       time.UnixMilli(uTimeMs),
+			Symbol: func() string {
+				if symbol != "" {
+					return symbol
+				}
+				return strings.ReplaceAll(strings.TrimSuffix(r.InstId, "-SWAP"), "-", "")
+			}(),
+			Side:           Side(r.Side),
+			PositionSide:   posSide,
+			Type:           OrderType(r.OrdType),
+			Price:          parseF(r.Px),
+			Quantity:       parseF(r.Sz),
+			FilledQuantity: parseF(r.AccFillSz),
+			AvgFillPrice:   parseF(r.AvgPx),
+			Status:         status,
+			CreatedAt:      time.UnixMilli(cTimeMs),
+			UpdatedAt:      time.UnixMilli(uTimeMs),
 		})
 	}
 	return out, nil
@@ -585,11 +599,18 @@ func (o *OKXExchange) GetPositions(ctx context.Context, symbol string) ([]Positi
 		return nil, nil
 	}
 	instId := o.instId(symbol)
-	data, err := o.signedGet(ctx, "/api/v5/account/positions", url.Values{"instId": {instId}})
+	params := url.Values{}
+	if symbol == "" {
+		params.Set("instType", "SWAP")
+	} else {
+		params.Set("instId", instId)
+	}
+	data, err := o.signedGet(ctx, "/api/v5/account/positions", params)
 	if err != nil {
 		return nil, err
 	}
 	var arr []struct {
+		InstId  string `json:"instId"`
 		Pos     string `json:"pos"` // 合约张数（可能为负，取决于持仓模式）
 		AvgPx   string `json:"avgPx"`
 		MarkPx  string `json:"markPx"`
@@ -603,17 +624,23 @@ func (o *OKXExchange) GetPositions(ctx context.Context, symbol string) ([]Positi
 		return nil, fmt.Errorf("解析持仓失败: %w", err)
 	}
 
-	meta, metaErr := o.getInstrumentMeta(ctx, instId)
-	ctVal := 1.0
-	if metaErr == nil && meta.CtVal > 0 {
-		ctVal = meta.CtVal
-	}
-
 	out := make([]Position, 0, len(arr))
 	for _, p := range arr {
+		if symbol == "" && !strings.HasSuffix(p.InstId, "-USDT-SWAP") && !strings.HasSuffix(p.InstId, "-USDC-SWAP") {
+			continue
+		}
 		contracts := parseF(p.Pos)
 		if contracts == 0 {
 			continue
+		}
+		rowInstID := p.InstId
+		if rowInstID == "" {
+			rowInstID = instId
+		}
+		meta, metaErr := o.getInstrumentMeta(ctx, rowInstID)
+		ctVal := 1.0
+		if metaErr == nil && meta.CtVal > 0 {
+			ctVal = meta.CtVal
 		}
 		side := PositionLong
 		switch p.PosSide {
@@ -627,7 +654,7 @@ func (o *OKXExchange) GetPositions(ctx context.Context, symbol string) ([]Positi
 			}
 		}
 		out = append(out, Position{
-			Symbol:           symbol,
+			Symbol:           strings.ReplaceAll(strings.TrimSuffix(rowInstID, "-SWAP"), "-", ""),
 			PositionSide:     side,
 			Quantity:         math.Abs(contracts) * ctVal, // 张数换算回标的币数量，保持与其他交易所语义一致
 			EntryPrice:       parseF(p.AvgPx),

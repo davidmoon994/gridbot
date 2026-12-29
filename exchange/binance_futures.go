@@ -355,7 +355,10 @@ func (b *BinanceFuturesExchange) CancelOrder(ctx context.Context, symbol string,
 }
 
 func (b *BinanceFuturesExchange) GetOpenOrders(ctx context.Context, symbol string) ([]Order, error) {
-	params := url.Values{"symbol": {symbol}}
+	params := url.Values{}
+	if symbol != "" {
+		params.Set("symbol", symbol)
+	}
 	body, err := b.signedRequest(ctx, http.MethodGet, "/fapi/v1/openOrders", params)
 	if err != nil {
 		return nil, err
@@ -385,7 +388,10 @@ func (b *BinanceFuturesExchange) GetOrder(ctx context.Context, symbol string, ex
 }
 
 func (b *BinanceFuturesExchange) GetPositions(ctx context.Context, symbol string) ([]Position, error) {
-	params := url.Values{"symbol": {symbol}}
+	params := url.Values{}
+	if symbol != "" {
+		params.Set("symbol", symbol)
+	}
 	body, err := b.signedRequest(ctx, http.MethodGet, "/fapi/v2/positionRisk", params)
 	if err != nil {
 		return nil, err

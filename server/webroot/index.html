@@ -70,6 +70,8 @@
   .acct .top{ display:flex; gap:8px; align-items:center; }
   .acct .nm{ flex:1; font-weight:600; }
   .acct .sub{ font-size:11px; color:var(--muted); margin-top:3px; }
+  .acct .balances{display:flex;gap:8px;flex-wrap:wrap;margin-top:7px;font:11px var(--mono);color:var(--text)}
+  .acct .balances span{background:var(--panel-2);padding:3px 6px;border-radius:4px}
   .acct .menu{ display:none; gap:8px; margin-top:9px; }
   .acct.sel .menu{ display:flex; }
   .acct .menu button{ flex:1; padding:8px 6px; font-size:12px; }
@@ -78,6 +80,7 @@
   .group{ margin-bottom:22px; }
   .group > h2{ font-size:14px; margin:0 0 4px; font-weight:600; }
   .group > .sub{ font-size:12px; color:var(--muted); margin-bottom:10px; }
+  .acct-overview{margin:0 0 16px}.acct-overview .ovhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.acct-overview .ovhead b{flex:1}.acct-overview table{display:block;overflow:auto}.acct-overview .ovsection{margin-top:10px}.acct-overview .ovsection h5{font-size:12px;color:var(--muted);margin:8px 0 3px}.acct-overview .ovempty{font-size:12px;color:var(--muted);padding:5px 0}
   .bots{ display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:12px; }
   .bot{ background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:12px 14px; cursor:pointer; }
   .bot:hover{ border-color:var(--amber-dim); }
@@ -128,6 +131,7 @@
       <button id="tabCmp">并排对比</button>
     </div>
     <div id="viewList">
+      <div id="overviewBox"></div>
       <div id="listBox"><div class="empty">加载中…</div></div>
       <div id="detailBox"></div>
     </div>
@@ -190,7 +194,7 @@ function sgn(n, d=2){ return (n>0?'+':'') + fmt(n, d); }
 const STRAT_LABEL = {rotating_grid:'轮换固定步长网格', ema_atr_grid:'EMA/ATR 动态网格'};
 const MODE_LABEL = {live:'实盘（真实资金）', vault:'小金库（虚拟资金）'};
 let catalog = [], selected = null, checked = new Set(), tab = 'list', lastList = [];
-let accounts = [], selAcct = null, mctx = null, floorTouched = false;
+let accounts = [], accountOverviews = {}, overviewLoading = false, selAcct = null, mctx = null, floorTouched = false;
 
 function modeBadge(b){
   return (b.run_mode === 'live' ? '<span class="badge warn">实盘</span>' : '<span class="badge run">小金库</span>')
@@ -198,7 +202,19 @@ function modeBadge(b){
 }
 
 // ---------- 左侧：账号列表 → 选「实盘 / 小金库」→ 弹出机器人设置 ----------
-async function loadAccounts(){ try{ accounts = await api('/api/accounts') || []; }catch(e){ accounts = []; } renderAccounts(); }
+async function loadAccounts(){ try{ accounts = await api('/api/accounts') || []; }catch(e){ accounts = []; } renderAccounts(); await loadAccountOverviews(); }
+async function loadAccountOverviews(){
+  if(overviewLoading) return; overviewLoading=true;
+  const ids = accounts.map(a=>a.id);
+  const rows = await Promise.all(ids.map(async id=>{ try{return [id, await api('/api/accounts/'+encodeURIComponent(id)+'/overview')];}catch(e){return [id,{account_id:id,balances:[],positions:[],orders:[],errors:{overview:e.message}}];} }));
+  accountOverviews = Object.fromEntries(rows); renderAccounts(); renderAccountOverview(); overviewLoading=false;
+}
+function accountBalanceMarkup(a){
+  const d=accountOverviews[a.id]; if(!d) return '<div class="balances mut">余额加载中…</div>';
+  if(d.errors?.balances) return '<div class="balances neg">余额读取失败</div>';
+  const bs=(d.balances||[]).filter(x=>Math.abs(x.total)>0||Math.abs(x.available)>0).slice(0,4);
+  return '<div class="balances">'+(bs.length?bs.map(x=>`<span>${esc(x.asset)} 可用 ${fmt(x.available,3)} / 总额 ${fmt(x.total,3)}</span>`).join(''):'<span class="mut">暂无余额数据</span>')+'</div>';
+}
 function renderAccounts(){
   if(!accounts.length){ $('acctList').innerHTML = '<div class="help">还没有绑定账号。在下方绑定币安或 OKX 的 API 后，才能创建机器人。</div>'; $('bindBox').open = true; return; }
   $('acctList').innerHTML = accounts.map(a => `
@@ -206,6 +222,7 @@ function renderAccounts(){
       <div class="top"><span class="nm">${esc(a.name)}</span>
         <button class="unbind" data-id="${esc(a.id)}" ${a.bot_count>0?'disabled title="还有机器人在用这个账号，请先删除它们"':''}>解绑</button></div>
       <div class="sub">${esc(a.exchange_name)} · ${esc(a.key_hint)} · ${a.bot_count} 个机器人</div>
+      ${accountBalanceMarkup(a)}
       <div class="menu"><button class="live" data-mode="live">实盘（真实资金）</button><button data-mode="vault">小金库（虚拟资金）</button></div>
     </div>`).join('');
   for(const el of $('acctList').querySelectorAll('.acct')){
@@ -223,6 +240,18 @@ function renderAccounts(){
     try{ await api('/api/accounts/' + encodeURIComponent(a.id), {method:'DELETE'}); if(selAcct === a.id) selAcct = null; await loadAccounts(); await refresh(); }
     catch(err){ $('bindErr').textContent = err.message; $('bindBox').open = true; }
   });
+}
+function renderAccountOverview(){
+  const host=$('overviewBox'); if(!accounts.length){host.innerHTML='';return;}
+  host.innerHTML='<h3>U 本位账户总览</h3>'+accounts.map(a=>{
+    const d=accountOverviews[a.id];
+    if(!d) return `<section class="box acct-overview"><div class="ovhead"><b>${esc(a.name)}</b><span class="mut">加载中…</span></div></section>`;
+    const balances=(d.balances||[]).filter(x=>Math.abs(x.total)>0||Math.abs(x.available)>0).map(x=>`<div class="card"><div class="k">${esc(x.asset)} 总额</div><div class="v">${fmt(x.total,4)}</div><div class="k">可用 ${fmt(x.available,4)}</div></div>`).join('')||'<div class="ovempty">暂无余额</div>';
+    const pos=(d.positions||[]).map(p=>`<tr><td class="l">${esc(p.symbol)}</td><td>${p.position_side==='long'?'多':'空'}</td><td>${fmt(p.quantity,6)}</td><td>${fmt(p.entry_price,4)}</td><td>${fmt(p.mark_price,4)}</td><td class="${cls(p.unrealized_pnl)}">${sgn(p.unrealized_pnl,4)}</td><td>${p.liquidation_price?fmt(p.liquidation_price,4):'—'}</td></tr>`).join('')||'<tr><td colspan="7" class="l mut">当前没有持仓</td></tr>';
+    const orders=(d.orders||[]).map(o=>`<tr><td class="l">${esc(o.symbol)}</td><td>${o.side==='buy'?'买':'卖'} / ${o.position_side==='long'?'多':'空'}</td><td>${esc(o.type)}</td><td>${fmt(o.price,5)}</td><td>${fmt(o.quantity,6)}</td><td class="l mono">${esc(o.exchange_order_id||o.client_order_id)}</td></tr>`).join('')||'<tr><td colspan="6" class="l mut">当前没有挂单</td></tr>';
+    const errs=Object.entries(d.errors||{}).map(([k,v])=>`<div class="err">${esc(({balances:'余额',positions:'持仓',orders:'挂单',overview:'总览'}[k]||k)+'读取失败：'+v)}</div>`).join('');
+    return `<section class="box acct-overview"><div class="ovhead"><b>${esc(a.name)} · ${esc(a.exchange_name)}</b><span class="mut">持仓 ${d.positions?.length||0} · 挂单 ${d.orders?.length||0}</span></div><div class="cards">${balances}</div>${errs}<div class="ovsection"><h5>持仓</h5><table><thead><tr><th class="l">合约</th><th>方向</th><th>数量</th><th>开仓价</th><th>标记价</th><th>未实现盈亏</th><th>强平价</th></tr></thead><tbody>${pos}</tbody></table></div><div class="ovsection"><h5>挂单</h5><table><thead><tr><th class="l">合约</th><th>方向</th><th>类型</th><th>价格</th><th>数量</th><th class="l">订单号</th></tr></thead><tbody>${orders}</tbody></table></div></section>`;
+  }).join('');
 }
 $('b_ex').addEventListener('change', () => { $('b_pp_box').style.display = $('b_ex').value === 'okx' ? '' : 'none'; });
 $('bindForm').addEventListener('submit', async e => {
@@ -491,6 +520,7 @@ $('logoutBtn').onclick = async () => { await fetch('/api/auth/logout', {method:'
   $('f_strategy').innerHTML = catalog.map(c => `<option value="${esc(c.type)}">${esc(c.label)}</option>`).join('');
   renderParamFields(); await loadAccounts(); await refresh();
   setInterval(() => { if(!document.hidden && !mctx) refresh(); }, 4000);
+  setInterval(() => { if(!document.hidden && !mctx) loadAccountOverviews(); }, 15000);
 })();
 </script>
 </body>

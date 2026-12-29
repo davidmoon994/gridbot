@@ -31,6 +31,48 @@ type AccountView struct {
 	CreatedAt    time.Time `json:"created_at"`
 }
 
+// AccountOverview 是账号级只读总览。各部分错误独立返回，避免余额接口短暂失败时隐藏持仓/挂单。
+type AccountOverview struct {
+	AccountID string              `json:"account_id"`
+	Balances  []exchange.Balance  `json:"balances"`
+	Positions []exchange.Position `json:"positions"`
+	Orders    []exchange.Order    `json:"orders"`
+	Errors    map[string]string   `json:"errors,omitempty"`
+	UpdatedAt time.Time           `json:"updated_at"`
+}
+
+func (s *Service) GetAccountOverview(ctx context.Context, id string) (*AccountOverview, error) {
+	ex, acct, err := s.accountExchange(id)
+	if err != nil {
+		return nil, err
+	}
+	if acct.ExchangeType != "binance_futures" && acct.ExchangeType != "okx" {
+		return nil, fmt.Errorf("暂不支持读取该类型账号的 U 本位总览")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	out := &AccountOverview{AccountID: id, Balances: []exchange.Balance{}, Positions: []exchange.Position{}, Orders: []exchange.Order{}, Errors: map[string]string{}, UpdatedAt: s.now()}
+	if rows, e := ex.GetBalances(ctx); e != nil {
+		out.Errors["balances"] = e.Error()
+	} else {
+		out.Balances = rows
+	}
+	if rows, e := ex.GetPositions(ctx, ""); e != nil {
+		out.Errors["positions"] = e.Error()
+	} else {
+		out.Positions = rows
+	}
+	if rows, e := ex.GetOpenOrders(ctx, ""); e != nil {
+		out.Errors["orders"] = e.Error()
+	} else {
+		out.Orders = rows
+	}
+	if len(out.Errors) == 0 {
+		out.Errors = nil
+	}
+	return out, nil
+}
+
 func keyHint(k string) string {
 	if len(k) <= 8 {
 		return "****"
@@ -166,6 +208,14 @@ func (s *Service) DeleteAccount(id string) error {
 }
 
 func (s *Service) registerAccountRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/accounts/{id}/overview", func(w http.ResponseWriter, r *http.Request) {
+		view, err := s.GetAccountOverview(r.Context(), r.PathValue("id"))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
+	})
 	mux.HandleFunc("GET /api/accounts", func(w http.ResponseWriter, r *http.Request) {
 		list, err := s.ListAccounts()
 		if err != nil {
