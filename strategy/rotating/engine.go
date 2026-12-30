@@ -60,10 +60,20 @@ func New(cfg Config, env Env) *Engine {
 
 // ---- strategy.Strategy ----
 
-func (e *Engine) Type() string { return TypeRotatingGrid }
+func (e *Engine) Type() string {
+	if e.cfg.ShortOnly {
+		return TypeShortOnlyGrid
+	}
+	return TypeRotatingGrid
+}
 
 // StopLossPct：本策略没有强制止损。
-func (e *Engine) StopLossPct() float64 { return 0 }
+func (e *Engine) StopLossPct() float64 {
+	if e.cfg.ShortOnly {
+		return e.cfg.StopLossPct
+	}
+	return 0
+}
 
 func (e *Engine) Initialize(ctx context.Context, ex exchange.Exchange) ([]strategy.Event, error) {
 	e.mu.Lock()
@@ -98,6 +108,9 @@ func (e *Engine) OnTick(ctx context.Context, ex exchange.Exchange) ([]strategy.E
 	// 先处理止盈成交，再处理入场成交（与参考模拟器的顺序一致）。
 	e.detectTPFills(ctx, ex, openByID, &evs)
 	e.detectEntryFills(ctx, ex, openByID, tk, &evs)
+	if e.cfg.ShortOnly {
+		e.applyShortStops(ctx, ex, tk.Price, openByID, &evs)
+	}
 	e.repairNakedPositions(ctx, ex, &evs)
 	e.ensureTPs(ctx, ex, tk, &evs)
 	e.applyTriggers(tk.Price, &evs)
@@ -310,6 +323,9 @@ func (e *Engine) reconcile(ctx context.Context, ex exchange.Exchange, evs *[]str
 			if o.PositionSide == exchange.PositionShort {
 				dir = DirShort
 				entry = o.Price + e.st.Step
+				if e.cfg.ShortOnly && e.cfg.TakeProfitPct > 0 {
+					entry = o.Price / (1 - e.cfg.TakeProfitPct/100)
+				}
 			}
 			slot := e.idxFloor(entry + e.st.Step/2)
 			e.st.Lots = append(e.st.Lots, &Lot{
@@ -373,19 +389,27 @@ func (e *Engine) detectTPFills(ctx context.Context, ex exchange.Exchange, openBy
 }
 
 func (e *Engine) closeLot(l *Lot, exit float64, evs *[]strategy.Event) {
+	e.closeLotWithFee(l, exit, e.cfg.MakerFeeRate, "take_profit", evs)
+}
+
+func (e *Engine) closeLotWithFee(l *Lot, exit, feeRate float64, eventType string, evs *[]strategy.Event) {
 	var gross float64
 	if l.Dir == DirLong {
 		gross = (exit - l.EntryPrice) * l.Qty
 	} else {
 		gross = (l.EntryPrice - exit) * l.Qty
 	}
-	fee := e.cfg.MakerFeeRate * (l.EntryPrice + exit) * l.Qty
+	fee := feeRate * (l.EntryPrice + exit) * l.Qty
 	net := gross - fee
 	e.st.Fees += fee
 	e.st.Profit += net
 	e.st.RealizedNet += net
 	e.st.Trips++
-	*evs = append(*evs, e.ev("take_profit", fmt.Sprintf("止盈 %s 格位%d：入场 %.8g → 出场 %.8g，数量 %.8g，净利 %.6f", l.Dir, l.Slot, l.EntryPrice, exit, l.Qty, net)))
+	verb := "止盈"
+	if eventType == "stop_loss" {
+		verb = "止损"
+	}
+	*evs = append(*evs, e.ev(eventType, fmt.Sprintf("%s %s 格位%d：入场 %.8g → 出场 %.8g，数量 %.8g，净利 %.6f", verb, l.Dir, l.Slot, l.EntryPrice, exit, l.Qty, net)))
 }
 
 func (e *Engine) detectEntryFills(ctx context.Context, ex exchange.Exchange, openByID map[string]exchange.Order, tk *exchange.Ticker, evs *[]strategy.Event) {
@@ -429,9 +453,13 @@ func (e *Engine) openLot(en *Entry, qty, entryPrice float64, evs *[]strategy.Eve
 	if en.Dir == DirShort {
 		tpSlot = en.Slot - 1
 	}
+	tpPrice := e.line(tpSlot)
+	if e.cfg.ShortOnly {
+		tpPrice = round8(entryPrice * (1 - e.cfg.TakeProfitPct/100))
+	}
 	l := &Lot{
 		ID: fmt.Sprintf("lot%d", e.nextSeq()), Dir: en.Dir, Slot: en.Slot, Qty: qty,
-		EntryPrice: entryPrice, TPPrice: e.line(tpSlot), Round: en.Round, OpenedAt: e.env.now(),
+		EntryPrice: entryPrice, TPPrice: tpPrice, Round: en.Round, OpenedAt: e.env.now(),
 	}
 	e.st.Lots = append(e.st.Lots, l)
 	*evs = append(*evs, e.ev("entry_filled", fmt.Sprintf("入场成交 %s 格位%d @ %.8g 数量 %.8g，止盈价 %.8g", l.Dir, l.Slot, entryPrice, qty, l.TPPrice)))
@@ -440,7 +468,7 @@ func (e *Engine) openLot(en *Entry, qty, entryPrice float64, evs *[]strategy.Eve
 // ensureTPs 给还没有止盈单的仓位补挂止盈。止盈单是只减仓的限价单。
 func (e *Engine) ensureTPs(ctx context.Context, ex exchange.Exchange, tk *exchange.Ticker, evs *[]strategy.Event) {
 	for _, l := range e.st.Lots {
-		if l.TPOrderID != "" {
+		if l.TPOrderID != "" || l.StopPending {
 			continue
 		}
 		req := exchange.OrderRequest{
@@ -463,6 +491,130 @@ func (e *Engine) ensureTPs(ctx context.Context, ex exchange.Exchange, tk *exchan
 	}
 }
 
+// applyShortStops 用最新价检查只做空策略的每笔止损。已触发止损的 Lot 会持续重试，
+// 并且不会在平仓失败期间重新挂止盈单。
+func (e *Engine) applyShortStops(ctx context.Context, ex exchange.Exchange, price float64, openByID map[string]exchange.Order, evs *[]strategy.Event) {
+	if !e.cfg.ShortOnly || e.cfg.StopLossPct <= 0 || price <= 0 {
+		return
+	}
+	kept := e.st.Lots[:0]
+	for _, l := range e.st.Lots {
+		if l.Dir != DirShort || (!l.StopPending && price < l.EntryPrice*(1+e.cfg.StopLossPct/100)) {
+			kept = append(kept, l)
+			continue
+		}
+		l.StopPending = true
+		if l.StopOrderID == "" && l.StopClientID != "" {
+			for id, o := range openByID {
+				if o.ClientOrderID == l.StopClientID {
+					l.StopOrderID = id
+					break
+				}
+			}
+		}
+		if l.StopOrderID != "" {
+			latest, err := ex.GetOrder(ctx, e.cfg.Symbol, l.StopOrderID)
+			if err != nil {
+				*evs = append(*evs, e.ev("error", fmt.Sprintf("查询止损单失败（下个周期重试）%s: %v", l.StopOrderID, err)))
+				kept = append(kept, l)
+				continue
+			}
+			if latest.Status == exchange.OrderStatusFilled || latest.FilledQuantity > 0 {
+				closedQty := latest.FilledQuantity
+				if latest.Status == exchange.OrderStatusFilled || closedQty <= 0 {
+					closedQty = l.Qty
+				}
+				closedQty = math.Min(l.Qty, closedQty)
+				exit := latest.AvgFillPrice
+				if exit <= 0 {
+					exit = price
+				}
+				closedLot := *l
+				closedLot.Qty = closedQty
+				e.closeLotWithFee(&closedLot, exit, e.cfg.TakerFeeRate, "stop_loss", evs)
+				l.Qty -= closedQty
+				l.StopOrderID = ""
+				l.StopClientID = ""
+				if l.Qty > 1e-12 {
+					kept = append(kept, l)
+				}
+				continue
+			}
+			if latest.Status != exchange.OrderStatusCanceled && latest.Status != exchange.OrderStatusRejected {
+				kept = append(kept, l)
+				continue
+			}
+			l.StopOrderID = ""
+			l.StopClientID = ""
+		}
+		if l.TPOrderID != "" {
+			if err := ex.CancelOrder(ctx, e.cfg.Symbol, l.TPOrderID); err != nil {
+				if !errors.Is(err, exchange.ErrOrderNotFound) {
+					*evs = append(*evs, e.ev("error", fmt.Sprintf("止损触发，但撤销止盈单失败（下个周期重试）%s: %v", l.TPClientID, err)))
+					kept = append(kept, l)
+					continue
+				}
+				latest, queryErr := ex.GetOrder(ctx, e.cfg.Symbol, l.TPOrderID)
+				if queryErr == nil && latest != nil && (latest.Status == exchange.OrderStatusFilled || latest.FilledQuantity > 0) {
+					exit := latest.AvgFillPrice
+					if exit <= 0 {
+						exit = latest.Price
+					}
+					e.closeLot(l, exit, evs)
+					continue
+				}
+				if queryErr != nil && !errors.Is(queryErr, exchange.ErrOrderNotFound) {
+					*evs = append(*evs, e.ev("error", fmt.Sprintf("止损触发，但无法确认止盈单状态（下个周期重试）%s: %v", l.TPClientID, queryErr)))
+					kept = append(kept, l)
+					continue
+				}
+			}
+			l.TPOrderID, l.TPClientID = "", ""
+		}
+		req := exchange.OrderRequest{Symbol: e.cfg.Symbol, Side: exchange.SideBuy, PositionSide: exchange.PositionShort,
+			Type: exchange.OrderTypeMarket, Quantity: l.Qty, ReduceOnly: true}
+		if l.StopClientID == "" {
+			l.StopClientID = clientID(e.idPrefix(), 'S', DirShort, l.Slot, e.nextSeq())
+		}
+		req.ClientOrderID = l.StopClientID
+		o, err := ex.PlaceOrder(ctx, req)
+		if err != nil {
+			*evs = append(*evs, e.ev("error", fmt.Sprintf("止损平仓失败（下个周期重试）%s: %v", req.ClientOrderID, err)))
+			kept = append(kept, l)
+			continue
+		}
+		if o == nil || o.ExchangeOrderID == "" {
+			*evs = append(*evs, e.ev("error", fmt.Sprintf("止损平仓订单未返回交易所订单号 %s，继续跟踪", req.ClientOrderID)))
+			kept = append(kept, l)
+			continue
+		}
+		l.StopOrderID = o.ExchangeOrderID
+		if o.Status == exchange.OrderStatusFilled || o.FilledQuantity > 0 {
+			closedQty := o.FilledQuantity
+			if o.Status == exchange.OrderStatusFilled || closedQty <= 0 {
+				closedQty = l.Qty
+			}
+			closedQty = math.Min(l.Qty, closedQty)
+			exit := o.AvgFillPrice
+			if exit <= 0 {
+				exit = price
+			}
+			closedLot := *l
+			closedLot.Qty = closedQty
+			e.closeLotWithFee(&closedLot, exit, e.cfg.TakerFeeRate, "stop_loss", evs)
+			l.Qty -= closedQty
+			if l.Qty > 1e-12 {
+				l.StopOrderID = ""
+				l.StopClientID = ""
+				kept = append(kept, l)
+			}
+			continue
+		}
+		kept = append(kept, l)
+	}
+	e.st.Lots = kept
+}
+
 // ---- 触发器：换向 / 落袋 / 偏离重锚 ----
 
 func (e *Engine) roundOpenCount() int {
@@ -477,7 +629,7 @@ func (e *Engine) roundOpenCount() int {
 
 func (e *Engine) applyTriggers(price float64, evs *[]strategy.Event) {
 	// 1) 回合换向：本轮新开且仍未止盈的单数 >= K。
-	if e.roundOpenCount() >= e.cfg.RoundLimit {
+	if !e.cfg.ShortOnly && e.roundOpenCount() >= e.cfg.RoundLimit {
 		old := e.st.Dir
 		e.st.Dir = old.opposite()
 		e.st.Round++
@@ -486,7 +638,7 @@ func (e *Engine) applyTriggers(price float64, evs *[]strategy.Event) {
 		*evs = append(*evs, e.ev("round_flip", fmt.Sprintf("本轮未止盈单达到 %d：%s → %s，P0 重置到 %.8g", e.cfg.RoundLimit, old, e.st.Dir, e.line(e.st.Anchor))))
 	}
 	// 2) 纯利润达到目标：落袋，P0 = 当前价，方向不变。
-	if e.cfg.ProfitTarget > 0 && e.st.Profit >= e.cfg.ProfitTarget {
+	if !e.cfg.ShortOnly && e.cfg.ProfitTarget > 0 && e.st.Profit >= e.cfg.ProfitTarget {
 		got := e.st.Profit
 		e.st.Banked += got
 		e.st.Profit = 0
@@ -673,7 +825,7 @@ func (e *Engine) desiredSlots(price float64, n int) []int {
 func (e *Engine) syncLadder(ctx context.Context, ex exchange.Exchange, tk *exchange.Ticker, evs *[]strategy.Event) {
 	price := tk.Price
 	n := e.cfg.BaseOrders
-	if rest := e.cfg.RoundLimit - e.roundOpenCount(); rest < n {
+	if rest := e.cfg.RoundLimit - e.roundOpenCount(); !e.cfg.ShortOnly && rest < n {
 		n = rest // 不超发：本轮剩余配额小于基础单数时，只挂剩余配额
 	}
 	if c := e.stopCapacityLots(price); c >= 0 && c < n {
@@ -847,8 +999,12 @@ func (e *Engine) repairNakedPositions(ctx context.Context, ex exchange.Exchange,
 				}
 				tpSlot = slot - 1
 			}
+			tpPrice := e.line(tpSlot)
+			if e.cfg.ShortOnly && dir == DirShort {
+				tpPrice = round8(entry * (1 - e.cfg.TakeProfitPct/100))
+			}
 			l := &Lot{ID: fmt.Sprintf("repair%d", e.nextSeq()), Dir: dir, Slot: slot, Qty: round8(gap), EntryPrice: round8(entry),
-				TPPrice: e.line(tpSlot), Round: -1, OpenedAt: e.env.now()}
+				TPPrice: tpPrice, Round: -1, OpenedAt: e.env.now()}
 			e.st.Lots = append(e.st.Lots, l)
 			e.warnedExtra[i] = false
 			*evs = append(*evs, e.ev("repair", fmt.Sprintf("裸仓修复：%s 持仓 %.8g 比台账多 %.8g，按持仓均价反推入场价 %.8g，补记遗留仓位并挂止盈 %.8g",

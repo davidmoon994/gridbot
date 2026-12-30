@@ -31,7 +31,7 @@ type Strategy interface {
 
 	// PositionSummary 返回策略自己记账的持仓数量和均价。
 	PositionSummary() (qty, avgEntryPrice float64)
-	// StopLossPct 返回该策略自己配置的止损线（保证金亏损%），0 表示用风控默认值。
+	// StopLossPct 返回该策略自行配置的止损比例；具体计算口径由策略定义，0 表示未设置。
 	StopLossPct() float64
 
 	// AddRealizedPnL 累加一笔已实现盈亏；SeedRealizedPnL 在启动时设置累计起点。

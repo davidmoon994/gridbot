@@ -5,16 +5,19 @@ import "time"
 // Lot 是一笔已成交、尚未止盈的仓位（台账的基本单位）。
 // 每个 Lot 必须有且只有一张止盈单；止盈单永远不会被自动撤销。
 type Lot struct {
-	ID         string    `json:"id"`
-	Dir        Direction `json:"dir"`
-	Slot       int       `json:"slot"` // 入场格位（相对 Origin 的格线序号）
-	Qty        float64   `json:"qty"`
-	EntryPrice float64   `json:"entry_price"`
-	TPPrice    float64   `json:"tp_price"`
-	Round      int       `json:"round"` // 所属轮次
-	TPClientID string    `json:"tp_client_id,omitempty"`
-	TPOrderID  string    `json:"tp_order_id,omitempty"` // 为空表示止盈单尚未挂上（需要补挂）
-	OpenedAt   time.Time `json:"opened_at"`
+	ID           string    `json:"id"`
+	Dir          Direction `json:"dir"`
+	Slot         int       `json:"slot"` // 入场格位（相对 Origin 的格线序号）
+	Qty          float64   `json:"qty"`
+	EntryPrice   float64   `json:"entry_price"`
+	TPPrice      float64   `json:"tp_price"`
+	Round        int       `json:"round"` // 所属轮次
+	TPClientID   string    `json:"tp_client_id,omitempty"`
+	TPOrderID    string    `json:"tp_order_id,omitempty"`    // 为空表示止盈单尚未挂上（需要补挂）
+	StopPending  bool      `json:"stop_pending,omitempty"`   // 止损已触发，等待撤止盈/平仓成功
+	StopOrderID  string    `json:"stop_order_id,omitempty"`  // 已提交的市价止损单；用于防止重试时重复下单
+	StopClientID string    `json:"stop_client_id,omitempty"` // 请求超时重试时复用同一客户端订单号
+	OpenedAt     time.Time `json:"opened_at"`
 }
 
 // Entry 是一张挂着的基础入场单。

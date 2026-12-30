@@ -67,7 +67,7 @@ func (e *Engine) View(price float64) View {
 	defer e.mu.Unlock()
 	st := e.st
 	v := View{
-		Type: TypeRotatingGrid, Symbol: e.cfg.Symbol, Price: price, Initialized: st.Initialized, Direction: st.Dir, Round: st.Round,
+		Type: e.Type(), Symbol: e.cfg.Symbol, Price: price, Initialized: st.Initialized, Direction: st.Dir, Round: st.Round,
 		RoundLimit: e.cfg.RoundLimit, Origin: st.Origin, Step: st.Step, Qty: st.Qty, Profit: st.Profit, ProfitTarget: e.cfg.ProfitTarget,
 		Banked: st.Banked, Locks: st.Locks, Flips: st.Flips, Reanchors: st.Reanchors, Trips: st.Trips, RealizedNet: st.RealizedNet, Fees: st.Fees,
 		Stopped: st.Stopped, StopKind: st.StopKind, StopReason: st.StopReason, MarginBlocked: st.MarginBlocked, Config: e.cfg,

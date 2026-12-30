@@ -20,8 +20,9 @@ import (
 
 // 策略类型标识。
 const (
-	StrategyRotating = rotating.TypeRotatingGrid // 新：轮换固定步长网格
-	StrategyLegacy   = strategy.TypeEMAATRGrid   // 旧：EMA/ATR 动态网格
+	StrategyRotating  = rotating.TypeRotatingGrid  // 新：轮换固定步长网格
+	StrategyLegacy    = strategy.TypeEMAATRGrid    // 旧：EMA/ATR 动态网格
+	StrategyShortOnly = rotating.TypeShortOnlyGrid // 固定步长只做空网格
 )
 
 // VaultSpec 是金库（虚拟账户）的设置。
@@ -113,7 +114,7 @@ func (s Spec) Normalize() (Spec, error) {
 		return s, errors.New("交易对不能为空")
 	}
 	switch s.StrategyType {
-	case StrategyRotating, StrategyLegacy:
+	case StrategyRotating, StrategyShortOnly, StrategyLegacy:
 	default:
 		return s, fmt.Errorf("未知的策略类型 %q", s.StrategyType)
 	}
@@ -181,7 +182,7 @@ func (s Spec) Normalize() (Spec, error) {
 		s.Params = json.RawMessage(`{}`)
 	}
 	switch s.StrategyType {
-	case StrategyRotating:
+	case StrategyRotating, StrategyShortOnly:
 		if _, err := s.RotatingConfig(); err != nil {
 			return s, err
 		}
@@ -228,6 +229,14 @@ func (s Spec) RotatingConfig() (rotating.Config, error) {
 	}
 	cfg.Symbol = s.Symbol
 	cfg.Leverage = s.Vault.Leverage
+	cfg.TakerFeeRate = deref(s.Sim.TakerFee)
+	if s.StrategyType == StrategyShortOnly {
+		cfg.ShortOnly = true
+		cfg.StartDirection = "short"
+		cfg.RoundLimit = int(^uint(0) >> 1) // 只做空策略不因轮换策略的回合上限停止铺单
+		cfg.ProfitTarget = 0
+		cfg.IdleReanchorGrids = -1
+	}
 	if cfg.MakerFeeRate == 0 && s.Sim.MakerFee != nil {
 		cfg.MakerFeeRate = *s.Sim.MakerFee
 	}
@@ -294,7 +303,7 @@ func (s Spec) Freeze() (Spec, error) {
 		return s, nil
 	}
 	switch s.StrategyType {
-	case StrategyRotating:
+	case StrategyRotating, StrategyShortOnly:
 		cfg, err := s.RotatingConfig()
 		if err != nil {
 			return s, err

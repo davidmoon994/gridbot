@@ -181,7 +181,7 @@ func (s *Service) Get(ctx context.Context, id string) (*Detail, error) {
 		}
 	}
 	switch spec.StrategyType {
-	case StrategyRotating:
+	case StrategyRotating, StrategyShortOnly:
 		var rv rotating.View
 		if rt != nil && rt.eng != nil {
 			price := 0.0

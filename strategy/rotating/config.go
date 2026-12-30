@@ -20,6 +20,9 @@ import (
 // TypeRotatingGrid 是本策略的类型标识。
 const TypeRotatingGrid = "rotating_grid"
 
+// TypeShortOnlyGrid 是固定步长只做空策略的类型标识。
+const TypeShortOnlyGrid = "short_only_grid"
+
 // Direction 是本轮的方向。
 type Direction string
 
@@ -37,8 +40,11 @@ func (d Direction) opposite() Direction {
 
 // Config 是控制台可设置的参数（JSON 存数据库）。
 type Config struct {
-	Symbol   string  `json:"symbol"`
-	Leverage float64 `json:"leverage"` // 默认 10
+	Symbol        string  `json:"symbol"`
+	Leverage      float64 `json:"leverage"` // 默认 10
+	ShortOnly     bool    `json:"short_only,omitempty"`
+	TakeProfitPct float64 `json:"take_profit_pct,omitempty"` // 只做空策略按每笔入场价计算的止盈价格百分比
+	StopLossPct   float64 `json:"stop_loss_pct,omitempty"`   // 只做空策略按每笔入场价计算的止损价格百分比；0 关闭
 
 	// StartDirection: "auto"（收资金费的一方先开）/ "long" / "short"
 	StartDirection string `json:"start_direction"`
@@ -60,6 +66,7 @@ type Config struct {
 
 	// MakerFeeRate 用于估算纯利润（入场、止盈都按 maker）。真实手续费由金库/交易所口径另行记账。
 	MakerFeeRate float64 `json:"maker_fee_rate"`
+	TakerFeeRate float64 `json:"taker_fee_rate,omitempty"`
 
 	// IDPrefix 是本机器人所有订单号（clientOrderId）的前缀，默认 "rg"。
 	// 同一个真实账号上跑多个机器人时，每个机器人必须用不同的前缀，
@@ -99,6 +106,14 @@ func (c Config) Validate() error {
 	if c.Leverage <= 0 {
 		return errors.New("rotating: leverage 必须 > 0")
 	}
+	if c.ShortOnly {
+		if c.TakeProfitPct <= 0 || c.TakeProfitPct >= 100 {
+			return errors.New("short_only: take_profit_pct 必须大于 0 且小于 100")
+		}
+		if c.StopLossPct < 0 || c.StopLossPct >= 100 {
+			return errors.New("short_only: stop_loss_pct 必须在 [0,100) 之间，0 表示关闭")
+		}
+	}
 	switch c.StartDirection {
 	case "auto", "long", "short":
 	default:
@@ -121,6 +136,9 @@ func (c Config) Validate() error {
 	}
 	if c.MakerFeeRate < 0 {
 		return errors.New("rotating: maker_fee_rate 不能为负")
+	}
+	if c.TakerFeeRate < 0 {
+		return errors.New("rotating: taker_fee_rate 不能为负")
 	}
 	return nil
 }

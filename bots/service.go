@@ -367,7 +367,7 @@ func (s *Service) Start(id string) error {
 	}
 
 	switch spec.StrategyType {
-	case StrategyRotating:
+	case StrategyRotating, StrategyShortOnly:
 		cfg, err := spec.RotatingConfig()
 		if err != nil {
 			return fail(err)

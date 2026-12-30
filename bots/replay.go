@@ -72,8 +72,8 @@ func RunReplay(events []marketdata.Event, spec Spec, opt ReplayOptions) (*Replay
 	if err != nil {
 		return nil, err
 	}
-	if spec.StrategyType != StrategyRotating {
-		return nil, fmt.Errorf("回放目前只支持 %s 策略", StrategyRotating)
+	if spec.StrategyType != StrategyRotating && spec.StrategyType != StrategyShortOnly {
+		return nil, fmt.Errorf("回放目前只支持 %s / %s 策略", StrategyRotating, StrategyShortOnly)
 	}
 	if opt.TickEvery <= 0 {
 		opt.TickEvery = 2 * time.Second

@@ -191,7 +191,7 @@ function fmt(n, d=2){ if(n===undefined||n===null||isNaN(n)) return '—'; return
 function cls(n){ return n>0 ? 'pos' : n<0 ? 'neg' : 'mut'; }
 function sgn(n, d=2){ return (n>0?'+':'') + fmt(n, d); }
 
-const STRAT_LABEL = {rotating_grid:'轮换固定步长网格', ema_atr_grid:'EMA/ATR 动态网格'};
+const STRAT_LABEL = {rotating_grid:'轮换固定步长网格', ema_atr_grid:'EMA/ATR 动态网格', short_only_grid:'固定步长只做空'};
 const MODE_LABEL = {live:'实盘（真实资金）', vault:'小金库（虚拟资金）'};
 let catalog = [], selected = null, checked = new Set(), tab = 'list', lastList = [];
 let accounts = [], accountOverviews = {}, overviewLoading = false, selAcct = null, mctx = null, floorTouched = false;
@@ -279,7 +279,9 @@ function openModal(accountId, mode){
   $('simBox').style.display = live ? 'none' : '';
   $('liveConfirmBox').style.display = live ? '' : 'none';
   $('f_confirm').checked = false;
-  $('f_start').checked = !live;
+  const manualOnly = $('f_strategy').value === 'short_only_grid';
+  $('f_start').checked = !live && !manualOnly;
+  $('f_start').disabled = manualOnly;
   floorTouched = false; $('f_floor').value = live ? '15' : '0';
   $('f_name').value = ''; $('createErr').textContent = '';
   // 旧策略的实盘目前只支持币安合约账号（OKX 会改写订单号，旧策略靠订单号精确匹配，不安全）
@@ -298,7 +300,12 @@ $('m_cancel').addEventListener('click', closeModal);
 $('modal').addEventListener('mousedown', e => { if(e.target === $('modal')) closeModal(); });
 document.addEventListener('keydown', e => { if(e.key === 'Escape' && mctx) closeModal(); });
 $('f_floor').addEventListener('input', () => { floorTouched = true; });
-$('f_strategy').addEventListener('change', renderParamFields);
+$('f_strategy').addEventListener('change', () => {
+  const manualOnly = $('f_strategy').value === 'short_only_grid';
+  if(manualOnly) $('f_start').checked = false;
+  $('f_start').disabled = manualOnly;
+  renderParamFields();
+});
 
 function renderParamFields(){
   const st = catalog.find(c => c.type === $('f_strategy').value); if(!st) return;
@@ -421,15 +428,16 @@ function lineChart(series, w=720, h=220){
 function card(k, v, c=''){ return `<div class="card"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`; }
 function rotatingView(r){
   if(!r || !r.initialized) return '<div class="box"><h4>策略状态</h4><div class="mut">尚未初始化</div></div>';
+  const isShortOnly = !!r.config?.short_only;
   const dir = r.direction === 'long' ? '<span class="pos">做多</span>' : '<span class="neg">做空</span>';
   const prog = r.profit_target > 0 ? `${fmt(r.profit,4)} / ${fmt(r.profit_target,2)}` : fmt(r.profit,4);
   const lots = r.lots.map(l => `<tr><td class="l">${l.dir==='long'?'<span class="pos">多</span>':'<span class="neg">空</span>'}</td><td class="mono">${fmt(l.entry_price,2)}</td><td class="mono">${fmt(l.tp_price,2)}</td>
     <td class="mono">${l.qty}</td><td class="mono ${cls(l.floating)}">${sgn(l.floating,3)}</td><td class="mono mut">${l.legacy?'遗留':'本轮'} #${l.round}</td></tr>`).join('') || '<tr><td colspan="6" class="mut l">没有未止盈仓位</td></tr>';
   const ents = r.entries.map(e => `<tr><td class="l">${e.dir==='long'?'买入开多':'卖出开空'}</td><td class="mono">${fmt(e.price,2)}</td><td class="mono">${e.qty}</td><td class="mono mut">${e.canceling?'撤单中':''}</td></tr>`).join('') || '<tr><td colspan="4" class="mut l">没有入场单</td></tr>';
-  return `<div class="box"><h4>策略状态 · 轮换固定步长网格</h4>
-    <div class="cards">${card('当前方向', dir)}${card('第几轮', '#'+r.round)}${card('本轮未止盈 / 上限', r.round_open+' / '+r.round_limit)}
+  return `<div class="box"><h4>策略状态 · ${isShortOnly?'固定步长只做空':'轮换固定步长网格'}</h4>
+    <div class="cards">${card('当前方向', dir)}${!isShortOnly?card('第几轮', '#'+r.round):''}${!isShortOnly?card('本轮未止盈 / 上限', r.round_open+' / '+r.round_limit):''}
       ${card('锚点 P0', fmt(r.p0,2))}${card('步长', fmt(r.step,2)+' <span class="mut">('+fmt(r.step_pct,3)+'%)</span>')}${card('每单数量', r.qty)}
-      ${card('纯利润进度', prog)}${card('已落袋', fmt(r.banked,4), cls(r.banked))}${card('落袋/换向/重锚', r.locks+' / '+r.flips+' / '+r.reanchors)}
+      ${isShortOnly?card('每笔止盈',fmt(r.config.take_profit_pct,3)+'%'):card('纯利润进度', prog)}${isShortOnly?card('每笔止损',r.config.stop_loss_pct>0?fmt(r.config.stop_loss_pct,3)+'%':'关闭'):card('已落袋', fmt(r.banked,4), cls(r.banked))}${!isShortOnly?card('落袋/换向/重锚', r.locks+' / '+r.flips+' / '+r.reanchors):''}
       ${card('多 / 空 持仓笔数', r.long_lots+' / '+r.short_lots)}${card('止盈趟数', r.trips)}${card('状态', r.stopped?`<span class="neg">${r.stop_kind==='floor'?'账户保底冻结':'已停机线'}</span>`:(r.margin_blocked?'<span class="neg">保证金不足</span>':'正常'))}</div>
     ${r.stopped?`<div class="err">${esc(r.stop_reason)}</div><div class="actions"><button id="btnResume">解除停机</button><span class="mut">解除后回撤基准重置为当前净值；停机线触发的停机若不先降低保证金占比，可能很快再次停机。</span></div>`:''}
     <div class="two"><div><h4>未止盈仓位（${r.lots.length}）</h4><table><thead><tr><th class="l">方向</th><th>入场价</th><th>止盈价</th><th>数量</th><th>浮盈亏</th><th class="l">归属</th></tr></thead><tbody>${lots}</tbody></table></div>
@@ -465,7 +473,7 @@ async function renderDetail(){
         ${card(real ? '手续费（估算）' : '手续费', fmt(a.fees,4))}${card('资金费', real ? '<span class="mut">未计入</span>' : sgn(a.funding,4), real ? '' : cls(a.funding))}${card('利润池（已落袋）', fmt(a.banked,4))}
         ${card('最大回撤', s.max_drawdown_pct>0?'-'+fmt(s.max_drawdown_pct,1)+'%':'—', 'neg')}${card('触价未成交', s.touched_not_filled)}</div>
       <h4>收益率曲线（占本金 %）</h4>${chart}</div>
-    ${s.strategy_type==='rotating_grid' ? rotatingView(d.rotating) : legacyView(d.legacy)}
+    ${s.strategy_type==='rotating_grid'||s.strategy_type==='short_only_grid' ? rotatingView(d.rotating) : legacyView(d.legacy)}
     <div class="two"><div class="box"><h4>${real ? '持仓（交易所账户，该交易对）' : '持仓（虚拟账户）'}</h4><table><thead><tr><th class="l">方向</th><th>数量</th><th>均价</th><th>标记价</th><th>浮盈亏</th><th>强平价(估)</th></tr></thead><tbody>${pos}</tbody></table>
       <h4 style="margin-top:12px">挂单（${(d.open_orders||[]).length}）</h4><div style="max-height:240px;overflow:auto"><table><thead><tr><th class="l">方向</th><th>价格</th><th>数量</th><th class="l">订单号</th></tr></thead><tbody>${orders}</tbody></table></div></div>
     <div class="box"><h4>事件（最近 ${(evs||[]).length} 条）</h4><div class="events">${(evs||[]).map(e=>`<div><span class="mut">${new Date(e.created_at).toLocaleTimeString('zh-CN')}</span> <b>${esc(e.type)}</b> ${esc(e.message)}</div>`).join('') || '<div class="mut">暂无</div>'}</div></div></div>`;
