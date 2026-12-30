@@ -42,9 +42,9 @@ func (d Direction) opposite() Direction {
 type Config struct {
 	Symbol        string  `json:"symbol"`
 	Leverage      float64 `json:"leverage"` // 默认 10
-	ShortOnly     bool    `json:"short_only,omitempty"`
-	TakeProfitPct float64 `json:"take_profit_pct,omitempty"` // 只做空策略按每笔入场价计算的止盈价格百分比
-	StopLossPct   float64 `json:"stop_loss_pct,omitempty"`   // 只做空策略按每笔入场价计算的止损价格百分比；0 关闭
+	ShortOnly     bool    `json:"short_only"`
+	TakeProfitPct float64 `json:"take_profit_pct"` // 只做空策略按每笔入场价计算的止盈价格百分比
+	StopLossPct   float64 `json:"stop_loss_pct"`   // 只做空策略按每笔入场价计算的止损价格百分比；0 关闭
 
 	// StartDirection: "auto"（收资金费的一方先开）/ "long" / "short"
 	StartDirection string `json:"start_direction"`
@@ -66,7 +66,7 @@ type Config struct {
 
 	// MakerFeeRate 用于估算纯利润（入场、止盈都按 maker）。真实手续费由金库/交易所口径另行记账。
 	MakerFeeRate float64 `json:"maker_fee_rate"`
-	TakerFeeRate float64 `json:"taker_fee_rate,omitempty"`
+	TakerFeeRate float64 `json:"taker_fee_rate"`
 
 	// IDPrefix 是本机器人所有订单号（clientOrderId）的前缀，默认 "rg"。
 	// 同一个真实账号上跑多个机器人时，每个机器人必须用不同的前缀，

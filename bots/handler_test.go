@@ -29,11 +29,11 @@ func (r *rig) do(method, path string, body any) (*httptest.ResponseRecorder, map
 func TestHTTPFlow(t *testing.T) {
 	r := newRig(t)
 
-	// 策略目录：两个策略，参数声明完整
+	// 策略目录：三个策略，参数声明完整
 	rec := httptest.NewRecorder()
 	r.svc.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/api/bots/strategies", nil))
 	var cat []StrategyInfo
-	if err := json.Unmarshal(rec.Body.Bytes(), &cat); err != nil || len(cat) != 2 {
+	if err := json.Unmarshal(rec.Body.Bytes(), &cat); err != nil || len(cat) != 3 {
 		t.Fatalf("策略目录: %v %s", err, rec.Body.String())
 	}
 	for _, c := range cat {
