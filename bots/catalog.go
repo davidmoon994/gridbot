@@ -68,12 +68,13 @@ func Catalog() []StrategyInfo {
 		{
 			Type:        StrategyShortOnly,
 			Label:       "固定步长只做空",
-			Description: "只在当前价上方按步长挂卖出限价单；每笔成交后挂对应止盈买单，可选按入场价止损。创建后默认不启动，停止时撤入场单并保留仓位与止盈单。",
+			Description: "在当前价上方按步长维护卖出限价单，价格下移时阶梯跟随下移；每笔成交后挂对应止盈买单，可选按入场价止损。可选设置未止盈持仓上限，到上限暂停开新单，止盈后自动恢复。",
 			Params: []Param{
 				{Name: "step_abs", Label: "步长（固定价格差）", Type: "number", Default: 0, Min: f(0), Help: "计价货币。填了就优先使用；为 0 时用百分比步长", Group: "基础"},
 				{Name: "step_pct", Label: "步长（启动价 %）", Type: "number", Default: 0.5, Min: f(0), Step: f(0.01), Help: "例如 0.5 表示启动价的 0.5%；启动时锁定为固定价格差", Group: "基础"},
 				{Name: "amount_quote", Label: "每张入场单名义金额", Type: "number", Default: 50, Min: f(0), Help: "计价货币金额；每张空单各用这个名义金额", Group: "基础"},
-				{Name: "base_orders", Label: "基础空单数量", Type: "int", Default: 4, Min: f(1), Max: f(30), Help: "启动时在现价上方按步长挂出的卖出限价单数；成交后补挂，保持该数量", Group: "基础"},
+				{Name: "base_orders", Label: "基础空单数量", Type: "int", Default: 4, Min: f(1), Max: f(30), Help: "保持的未成交入场单目标数量；受未止盈持仓上限剩余名额影响", Group: "基础"},
+				{Name: "max_unclosed_lots", Label: "未止盈持仓上限", Type: "int", Default: 0, Min: f(0), Max: f(200), Help: "达到数量后撤销未成交入场单并暂停开新仓，已有持仓及止盈单保留；止盈后自动恢复。0 表示不限制", Group: "退出"},
 				{Name: "take_profit_pct", Label: "每笔止盈（入场价 %）", Type: "number", Default: 1, Min: f(0.01), Max: f(99), Step: f(0.1), Help: "空单成交后，在入场价下方该百分比挂只减仓买单", Group: "退出"},
 				{Name: "stop_loss_pct", Label: "每笔止损（入场价 %）", Type: "number", Default: 0, Min: f(0), Max: f(99), Step: f(0.1), Help: "0 表示关闭；不是交易所托管止损单，由机器人每个策略周期轮询，触发后撤止盈并市价平空；高杠杆下可能先触发强平；机器人手动停止后不再监控", Group: "退出"},
 			},

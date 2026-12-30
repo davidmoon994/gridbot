@@ -235,7 +235,7 @@ func (s Spec) RotatingConfig() (rotating.Config, error) {
 		cfg.StartDirection = "short"
 		cfg.RoundLimit = int(^uint(0) >> 1) // 只做空策略不因轮换策略的回合上限停止铺单
 		cfg.ProfitTarget = 0
-		cfg.IdleReanchorGrids = -1
+		cfg.IdleReanchorGrids = 0 // 只做空阶梯跟随价格向下移动
 	}
 	if cfg.MakerFeeRate == 0 && s.Sim.MakerFee != nil {
 		cfg.MakerFeeRate = *s.Sim.MakerFee

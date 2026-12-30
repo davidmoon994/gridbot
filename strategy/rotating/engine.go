@@ -651,9 +651,12 @@ func (e *Engine) applyTriggers(price float64, evs *[]strategy.Event) {
 		jc := e.idxFloor(price)
 		idle := (e.st.Dir == DirLong && jc >= e.st.Anchor+d) || (e.st.Dir == DirShort && jc <= e.st.Anchor-d)
 		if idle {
-			e.st.Anchor = e.anchorFor(e.st.Dir, price)
-			e.st.Reanchors++
-			*evs = append(*evs, e.ev("reanchor", fmt.Sprintf("价格偏离 P0 达到 %d 格：P0 重置到 %.8g", d, e.line(e.st.Anchor))))
+			anchor := e.anchorFor(e.st.Dir, price)
+			if anchor != e.st.Anchor {
+				e.st.Anchor = anchor
+				e.st.Reanchors++
+				*evs = append(*evs, e.ev("reanchor", fmt.Sprintf("价格偏离 P0 达到 %d 格：P0 重置到 %.8g", d, e.line(e.st.Anchor))))
+			}
 		}
 	}
 }
@@ -825,6 +828,10 @@ func (e *Engine) desiredSlots(price float64, n int) []int {
 func (e *Engine) syncLadder(ctx context.Context, ex exchange.Exchange, tk *exchange.Ticker, evs *[]strategy.Event) {
 	price := tk.Price
 	n := e.cfg.BaseOrders
+	lotCapacity := e.syncUnclosedLotLimit(ctx, ex, evs)
+	if lotCapacity >= 0 && lotCapacity < n {
+		n = lotCapacity
+	}
 	if rest := e.cfg.RoundLimit - e.roundOpenCount(); !e.cfg.ShortOnly && rest < n {
 		n = rest // 不超发：本轮剩余配额小于基础单数时，只挂剩余配额
 	}
@@ -873,6 +880,10 @@ func (e *Engine) syncLadder(ctx context.Context, ex exchange.Exchange, tk *excha
 		if have[s] {
 			continue
 		}
+		// 把正在撤销的单也计入名额，避免撤单与成交竞争时超出未止盈上限。
+		if e.cfg.ShortOnly && e.cfg.MaxUnclosedLots > 0 && len(e.st.Lots)+len(e.st.Entries) >= e.cfg.MaxUnclosedLots {
+			break
+		}
 		px := e.line(s)
 		// 只用限价、且不能越过市价（否则会变成吃单）。
 		if e.st.Dir == DirLong && tk.Ask > 0 && px >= tk.Ask {
@@ -908,6 +919,35 @@ func (e *Engine) syncLadder(ctx context.Context, ex exchange.Exchange, tk *excha
 			ClientID: req.ClientOrderID, OrderID: o.ExchangeOrderID, Round: e.st.Round,
 		})
 	}
+}
+
+// syncUnclosedLotLimit 在未止盈持仓达到上限时撤销剩余入场单；止盈释放名额后自动恢复。
+// 返回可用的新持仓名额；-1 表示未设置上限。
+func (e *Engine) syncUnclosedLotLimit(ctx context.Context, ex exchange.Exchange, evs *[]strategy.Event) int {
+	if !e.cfg.ShortOnly || e.cfg.MaxUnclosedLots <= 0 {
+		if e.st.StopKind == "lot_limit" {
+			e.st.Stopped, e.st.StopKind, e.st.StopReason = false, "", ""
+		}
+		return -1
+	}
+
+	openLots := len(e.st.Lots)
+	if openLots >= e.cfg.MaxUnclosedLots {
+		if !e.st.Stopped || e.st.StopKind != "lot_limit" {
+			e.st.Stopped = true
+			e.st.StopKind = "lot_limit"
+			e.st.StopReason = fmt.Sprintf("未止盈持仓已达到上限 %d，暂停新入场；止盈成交后自动恢复", e.cfg.MaxUnclosedLots)
+			*evs = append(*evs, e.ev("lot_limit", e.st.StopReason))
+		}
+		e.cancelAllEntries(ctx, ex, evs)
+		return 0
+	}
+
+	if e.st.Stopped && e.st.StopKind == "lot_limit" {
+		e.st.Stopped, e.st.StopKind, e.st.StopReason = false, "", ""
+		*evs = append(*evs, e.ev("lot_limit_resume", fmt.Sprintf("未止盈持仓降至 %d / %d，自动恢复并补挂基础单", openLots, e.cfg.MaxUnclosedLots)))
+	}
+	return e.cfg.MaxUnclosedLots - openLots
 }
 
 func (e *Engine) cancelAllEntries(ctx context.Context, ex exchange.Exchange, evs *[]strategy.Event) {

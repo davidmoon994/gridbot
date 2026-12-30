@@ -58,6 +58,7 @@ type Config struct {
 	AmountQuote float64 `json:"amount_quote"`
 
 	BaseOrders        int     `json:"base_orders"`         // B：始终保持的基础入场单数，默认 6
+	MaxUnclosedLots   int     `json:"max_unclosed_lots"`   // 只做空：未止盈持仓上限；0=不限制
 	RoundLimit        int     `json:"round_limit"`         // K：本轮未止盈单数达到 K 换方向，默认 20
 	ProfitTarget      float64 `json:"profit_target"`       // T：纯利润达到即落袋并重置 P0（计价货币）；<=0 关闭
 	IdleReanchorGrids int     `json:"idle_reanchor_grids"` // D：偏离 P0 达到 D 格重置 P0，默认 6；<0 关闭；0=紧跟价格
@@ -130,6 +131,9 @@ func (c Config) Validate() error {
 	}
 	if c.BaseOrders <= 0 || c.RoundLimit <= 0 {
 		return errors.New("rotating: base_orders 与 round_limit 必须 > 0")
+	}
+	if c.MaxUnclosedLots < 0 {
+		return errors.New("rotating: max_unclosed_lots 不能为负数")
 	}
 	if c.StopLineRatio < 0 || c.StopLineRatio > 1 {
 		return errors.New("rotating: stop_line_ratio 应在 [0,1]")

@@ -385,7 +385,7 @@ $('btnRules').addEventListener('click', async () => {
 // ---------- 右侧：按账号分组的机器人卡片 ----------
 function statusBadge(b){
   if(b.liquidated) return '<span class="badge warn">已强平</span>';
-  if(b.running && b.stopped) return '<span class="badge warn">已停机线</span>';
+  if(b.running && b.stopped) return '<span class="badge warn">已暂停</span>';
   return b.running ? '<span class="badge run">运行中</span>' : '<span class="badge stop">已停止</span>';
 }
 function botCard(b){
@@ -453,8 +453,8 @@ function rotatingView(r){
     <div class="cards">${card('当前方向', dir)}${!isShortOnly?card('第几轮', '#'+r.round):''}${!isShortOnly?card('本轮未止盈 / 上限', r.round_open+' / '+r.round_limit):''}
       ${card('锚点 P0', fmt(r.p0,2))}${card('步长', fmt(r.step,2)+' <span class="mut">('+fmt(r.step_pct,3)+'%)</span>')}${card('每单数量', r.qty)}
       ${isShortOnly?card('每笔止盈',fmt(r.config.take_profit_pct,3)+'%'):card('纯利润进度', prog)}${isShortOnly?card('每笔止损',r.config.stop_loss_pct>0?fmt(r.config.stop_loss_pct,3)+'%':'关闭'):card('已落袋', fmt(r.banked,4), cls(r.banked))}${!isShortOnly?card('落袋/换向/重锚', r.locks+' / '+r.flips+' / '+r.reanchors):''}
-      ${card('多 / 空 持仓笔数', r.long_lots+' / '+r.short_lots)}${card('止盈趟数', r.trips)}${card('状态', r.stopped?`<span class="neg">${r.stop_kind==='floor'?'账户保底冻结':'已停机线'}</span>`:(r.margin_blocked?'<span class="neg">保证金不足</span>':'正常'))}</div>
-    ${r.stopped?`<div class="err">${esc(r.stop_reason)}</div><div class="actions"><button id="btnResume">解除停机</button><span class="mut">解除后回撤基准重置为当前净值；停机线触发的停机若不先降低保证金占比，可能很快再次停机。</span></div>`:''}
+      ${isShortOnly?card('未止盈持仓 / 上限',`${r.short_lots} / ${r.config.max_unclosed_lots>0?r.config.max_unclosed_lots:'不限'}`):card('多 / 空 持仓笔数',r.long_lots+' / '+r.short_lots)}${card('止盈趟数', r.trips)}${card('状态', r.stopped?`<span class="neg">${r.stop_kind==='floor'?'账户保底冻结':r.stop_kind==='lot_limit'?'未止盈上限暂停':'已停机线'}</span>`:(r.margin_blocked?'<span class="neg">保证金不足</span>':'正常'))}</div>
+    ${r.stopped?`<div class="err">${esc(r.stop_reason)}</div>${r.stop_kind==='lot_limit'?'<div class="help">止盈单继续有效；未止盈持仓低于上限后会自动恢复挂单。</div>':'<div class="actions"><button id="btnResume">解除停机</button><span class="mut">解除后回撤基准重置为当前净值；停机线触发的停机若不先降低保证金占比，可能很快再次停机。</span></div>'}`:''}
     <div class="two"><div><h4>未止盈仓位（${r.lots.length}）</h4><table><thead><tr><th class="l">方向</th><th>入场价</th><th>止盈价</th><th>数量</th><th>浮盈亏</th><th class="l">归属</th></tr></thead><tbody>${lots}</tbody></table></div>
     <div><h4>基础入场单（${r.entries.length}）</h4><table><thead><tr><th class="l">类型</th><th>价格</th><th>数量</th><th></th></tr></thead><tbody>${ents}</tbody></table></div></div></div>`;
 }
